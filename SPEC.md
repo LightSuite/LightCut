@@ -123,20 +123,20 @@ Mediana de 7 ejecuciones con `bench.py` y `bench_ui.py`; el archivo de origen ya
 
 | Qué | Límite | Medido |
 |---|---|---|
-| Tamaño del .exe | 500 KB (meta: 250 KB) | 240 KB |
-| Ventana vacía lista | 150 ms | 60 ms (56–67) |
-| Memoria privada con la ventana vacía | 10 MB | 5,7 MB |
-| Video de 2 h: del arranque a la línea de tiempo | 300 ms | 97 ms (85–125) |
-| Exportar 5,23 GB frente a `CopyFileEx` | 80 % | 113 % (2,03 GB/s) |
+| Tamaño del .exe | 500 KB (meta: 250 KB) | 242,5 KB |
+| Ventana vacía lista | 150 ms | 58 ms (51–78) |
+| Memoria privada con la ventana vacía | 10 MB | 5,6 MB |
+| Video de 2 h: del arranque a la línea de tiempo | 300 ms | 123 ms (109–141) |
+| Exportar 5,23 GB frente a `CopyFileEx` | 80 % | 98 % y 161 % en dos rondas (1,50 y 2,66 GB/s) |
 | Memoria privada máxima al exportar | 50 MB | 18,4 MB |
-| Memoria privada con vista previa | se informa | 125 MB en 320×240; unos 200–217 MB en 1080p |
+| Memoria privada con vista previa | se informa | 126 MB en 320×240; unos 200–217 MB en 1080p |
 | Procesador al reproducir / en pausa | se informa | 20 % de un núcleo / 0 % |
 
 ## Revisiones
 
-Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribieron, y cada uno volvió a revisar las correcciones:
+Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribieron, y cada uno volvió a revisar las correcciones de su informe:
 
-- **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
-- **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
+- **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos y 10 más en la segunda vuelta, todos corregidos. Las correcciones de la segunda vuelta pasaron las pruebas, pero nadie más las revisó. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
+- **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos y una regresión en la segunda vuelta, corregidos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
 
 Matriz de cortes: 302 de 302, desfase de audio máximo de 0,042 ms. Fuzzing: 1.000.000 de archivos dañados sin fallas con ASan y UBSan.
