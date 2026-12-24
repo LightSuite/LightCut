@@ -90,12 +90,18 @@ struct Plan {
 
 Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p);
 
+// ¿Se puede unir b a continuación de a sin recodificar? Si no, d explica qué difiere.
+Err can_join(Movie& a, Movie& b, JoinDiff& d);
+
 // Navegación por fotogramas del video principal, en ticks sobre el tiempo de película.
 struct FrameNav {
     static i64 frame_at(const Movie& m, i64 t);            // fotograma visible en t
     static i64 step(const Movie& m, i64 t, int dir);       // fotograma vecino
     static i64 key(const Movie& m, i64 t, int dir);        // 0: clave <= t; -1: anterior; 1: siguiente
     static i64 frame_end(const Movie& m, i64 t);           // final del fotograma visible en t
+    // Segundos que hay que restar al tiempo de película t para obtener el de Media Foundation,
+    // que ignora la lista de edición si tiene una entrada y descarta los huecos si tiene más.
+    static double mf_shift(const Movie& m, i64 t);
 };
 
 // Tiempos de los fotogramas clave en orden de decodificación; hasta max.

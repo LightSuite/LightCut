@@ -99,6 +99,7 @@ ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_
     if (r.err == Err::Ok) r.err = validate_output(p, check);
     r.bytes = check.size;
     check.close();
+    if (r.err == Err::Ok && progress && !progress->step(p.data, p.data)) r.err = Err::Cancelled;
     if (r.err == Err::Ok && !MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH)) {
         r.win32 = GetLastError();
         r.err = r.win32 == ERROR_ALREADY_EXISTS || r.win32 == ERROR_FILE_EXISTS ? Err::Exists : Err::RenameFail;

@@ -13,7 +13,8 @@ struct WriteResult {
 Err measure(const Plan& p, WriteResult& r);
 Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r);
 
-// Relee la salida y la compara muestra a muestra con el plan.
-Err validate_output(const Plan& p, Source& out);
+// Relee la salida y la compara muestra a muestra con el plan. where: línea de la
+// comprobación que falló, para diagnóstico.
+Err validate_output(const Plan& p, Source& out, int* where = nullptr);
 
 }  // namespace lc

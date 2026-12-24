@@ -629,16 +629,17 @@ Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {
     return done == p.data && w.pos() == r.total ? Err::Ok : Err::Internal;
 }
 
-Err validate_output(const Plan& p, Source& out) {
+Err validate_output(const Plan& p, Source& out, int* where) {
+    const auto reject = [&](int line) { if (where) *where = line; return Err::Validate; };
     Movie m;
-    if (open_movie(out, m) != Err::Ok) return Err::Validate;
-    if (m.tracks.size() != p.tracks.size() || m.inconsistent) return Err::Validate;
+    if (open_movie(out, m) != Err::Ok) return reject(__LINE__);
+    if (m.tracks.size() != p.tracks.size() || m.inconsistent) return reject(__LINE__);
     WriteResult r;
-    if (measure(p, r) != Err::Ok || r.total != out.size) return Err::Validate;
+    if (measure(p, r) != Err::Ok || r.total != out.size) return reject(__LINE__);
     for (size_t i = 0; i < m.tracks.size(); i++) {
         const OutTrack& t = p.tracks[i];
         const Track& o = m.tracks[i];
-        if (o.count != t.samples || o.bytes != t.bytes || o.duration != t.media_dur || o.data_missing) return Err::Validate;
+        if (o.count != t.samples || o.bytes != t.bytes || o.duration != t.media_dur || o.data_missing) return reject(__LINE__);
         TrackIter a;
         a.bind(p, t);
         Cursor c(out, o);
@@ -648,24 +649,24 @@ Err validate_output(const Plan& p, Source& out) {
         while (a.next(x)) {
             for (u32 left = x.count, k = 0; left;) {
                 if (!c.next(y, left) || y.size != x.size || y.dur != x.dur || y.cts != x.cts || y.desc != x.desc || y.key != x.key)
-                    return Err::Validate;
-                if (y.off < r.data_off || y.off > out.size || u64(y.size) * y.count > out.size - y.off) return Err::Validate;
+                    return reject(__LINE__);
+                if (y.off < r.data_off || y.off > out.size || u64(y.size) * y.count > out.size - y.off) return reject(__LINE__);
                 // Comparar datos al comenzar cada tramo: detecta cualquier desplazamiento errado.
                 if (x.piece != piece) {
                     piece = x.piece;
                     u8 p1[64], p2[64];
                     const u64 off = x.off + u64(k) * x.size;
                     const size_t n = min_of<size_t>(x.size, sizeof p1);
-                    if (!out.read(y.off, p1, n) || !p.movies[x.src]->src->read(off, p2, n)) return Err::Validate;
+                    if (!out.read(y.off, p1, n) || !p.movies[x.src]->src->read(off, p2, n)) return reject(__LINE__);
                     for (const Patch& h : p.patches)
                         if (h.src == x.src && h.off >= off && h.off < off + n) p2[h.off - off] = h.value;
-                    if (memcmp(p1, p2, n)) return Err::Validate;
+                    if (memcmp(p1, p2, n)) return reject(__LINE__);
                 }
                 left -= y.count;
                 k += y.count;
             }
         }
-        if (a.err() != Err::Ok || c.next(y)) return Err::Validate;
+        if (a.err() != Err::Ok || c.next(y)) return reject(__LINE__);
     }
     return Err::Ok;
 }

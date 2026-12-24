@@ -83,7 +83,12 @@ static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, 
     MemSource so;
     so.set(sink.out);
     if (sink.out.size() != w.total) return "tamaño distinto del medido";
-    return validate_output(p, so) == Err::Ok ? nullptr : "la validación rechazó la salida";
+    static char why[80];
+    int line = 0;
+    if (validate_output(p, so, &line) == Err::Ok) return nullptr;
+    Movie check;
+    snprintf(why, sizeof why, "salida rechazada en mp4_writer.cpp:%d (apertura %d)", line, int(open_movie(so, check)));
+    return why;
 }
 
 static void mutate(std::vector<u8>& v, Rng& r) {

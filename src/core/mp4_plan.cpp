@@ -145,6 +145,7 @@ struct Builder {
     Err add_segment(const Segment& s, u32 seg, bool last_segment);
     Err video_track();
     Err other_track(u32 tmpl);
+    bool spread_head(const Block& b, i64 shift, u32 ots, u32& head) const;
     void edits(OutTrack& t, i64 org, u32 ts);
     Err cra_patches(const Block& b);
 };
@@ -238,6 +239,9 @@ Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
         b.M = top < b.E ? b.E : w.after(top + 1);
         b.M = max_of(b.M, b.E);
         if (b.E <= b.V) return Err::EmptyRange;
+        i64 tail = -kTimeMax;
+        for (const Frame& x : w.f) if (x.idx >= b.key && x.idx < b.e) tail = max_of(tail, x.pts + x.dur);
+        if (tail <= b.V) return Err::Corrupt;  // tiempos sin sentido: nada que mostrar
 
         // Fotogramas adelantados de un GOP abierto: van justo tras la clave y se ven
         // antes que ella. En HEVC se pueden quitar; en un empalme hay que quitarlos.
@@ -308,7 +312,13 @@ Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
         if (const Err e = bytes_between(*mv[q.src], s, q.a, q.b, t.bytes); e != Err::Ok) return e;
         t.samples += q.b - q.a;
         if (s.ctts.n || q.cts_add) t.ctts = true;
-        if (rescale(s.min_cts, ots, s.timescale) + q.cts_add < 0) t.ctts_v1 = true;
+        i32 low = s.min_cts;
+        if (q.b - q.a == 1) {
+            Run r;
+            if (!sample_at(*mv[q.src]->src, s, q.a, r)) return Err::Corrupt;
+            low = r.cts;
+        }
+        if (rescale(low, ots, s.timescale) + q.cts_add < 0) t.ctts_v1 = true;
     }
     if (t.samples > 0xFFFFFFFFull || t.bytes > u64(kTimeMax)) return Err::TooLarge;
     const Piece& q = t.pieces.back();
@@ -337,6 +347,23 @@ Err Builder::cra_patches(const Block& b) {
     return Err::Ok;
 }
 
+// ¿Se puede adelantar el bloque `shift` ticks apretando los dts del comienzo? head: cuántas
+// muestras hay que tocar. Exige que ningún fotograma quede antes de su propio dts.
+bool Builder::spread_head(const Block& b, i64 shift, u32 ots, u32& head) const {
+    const Movie& m = *mv[b.src];
+    const u32 sts = vts(b.src);
+    for (u32 k = 0, at = b.key; k < 64; k++) {
+        if (at == b.key + 1) at = b.a;
+        if (at >= b.e) { head = k; return true; }
+        Run r;
+        if (!sample_at(*m.src, m.v(), at++, r)) return false;
+        const i64 dts = rescale(r.dts - b.dts_key, ots, sts) - shift;
+        if (dts >= i64(k)) { head = k; return true; }
+        if (dts + rescale(r.cts, ots, sts) < i64(k)) return false;
+    }
+    return false;
+}
+
 Err Builder::video_track() {
     OutTrack t;
     t.tmpl = u32(mv[0]->video);
@@ -347,21 +374,32 @@ Err Builder::video_track() {
         const Movie& m = *mv[b.src];
         const u32 sts = vts(b.src);
         i64 natural = org - base + b.OB - rescale(b.B - b.dts_key, ots, sts);
+        u32 head = 0;
         if (!i) {
             org = -natural;
             natural = 0;
-            if (org < 0) { base = -org; org = 0; }  // desfase negativo de QuickTime
+            // Hay reproductores que ignoran la lista de edición (Media Foundation). Para que
+            // ahí el audio no se desfase, el primer fotograma sale tan retrasado respecto de
+            // su dts como en el original.
+            Run first;
+            if (!sample_at(*m.src, m.v(), 0, first)) return Err::Corrupt;
+            const i64 usual = max_of<i64>(0, rescale(first.cts, ots, sts));
+            if (org < usual) { base = usual - org; org = usual; }
+            else if (org > usual && spread_head(b, org - usual, ots, head)) { natural = usual - org; org = usual; }
         }
-        // Cada bloque aporta la clave y, tras lo descartado, el resto.
-        const u32 from[2] = {b.key, b.a}, to[2] = {b.a > b.key + 1 ? b.key + 1 : b.e, b.a > b.key + 1 ? b.e : b.a};
-        for (int half = 0; half < 2; half++) {
-            if (from[half] >= to[half]) continue;
+        // Cada bloque aporta la clave y, tras lo descartado, el resto. Las `head` primeras
+        // muestras van sueltas porque sus dts se aprietan.
+        for (u32 at = b.key, k = 0; at < b.e; k++) {
+            if (at == b.key + 1) at = b.a;
+            if (at >= b.e) break;
+            const u32 upto = k < head || (at == b.key && b.a > b.key + 1) ? at + 1 : b.e;
             Piece q;
             q.src = b.src;
             q.track = u32(m.video);
-            q.a = from[half];
-            q.b = to[half];
+            q.a = at;
+            q.b = upto;
             q.block = u32(i);
+            at = upto;
             Run ra, rb;
             if (!sample_at(*m.src, m.v(), q.a, ra) || !sample_at(*m.src, m.v(), q.b - 1, rb)) return Err::Corrupt;
             q.dts_a = ra.dts;
@@ -369,12 +407,10 @@ Err Builder::video_track() {
             const i64 want = natural + rescale(ra.dts - b.dts_key, ots, sts);
             q.out_dts = want;
             q.cts_add = base;
-            if (!t.pieces.empty()) {
-                const Piece& prev = t.pieces.back();
-                const i64 least = out_last(prev, ots, vts(prev.src)) + 1;
-                if (q.out_dts < least) { q.out_dts = least; q.cts_add += want - least; }
-                if (const Err e = close_piece(t, q.out_dts, ots, vts(prev.src)); e != Err::Ok) return e;
-            }
+            const i64 least = t.pieces.empty() ? 0 : out_last(t.pieces.back(), ots, vts(t.pieces.back().src)) + 1;
+            if (q.out_dts < least) { q.out_dts = least; q.cts_add += want - least; }
+            if (!t.pieces.empty())
+                if (const Err e = close_piece(t, q.out_dts, ots, vts(t.pieces.back().src)); e != Err::Ok) return e;
             q.last_dur = u32(min_of<i64>(rescale(rb.dur, ots, sts), 0xFFFFFFFFll));
             t.pieces.push_back(q);
         }
@@ -796,6 +832,22 @@ Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& seg
         if (m->top_meta_lost && !opt.strip) p.warnings |= kWarnTopMeta;
     }
     return Err::Ok;
+}
+
+Err can_join(Movie& a, Movie& b, JoinDiff& d) {
+    std::vector<std::vector<int>> map;
+    Plan p;
+    const Err e = match_tracks({&a, &b}, map, p);
+    d = p.diff;
+    return e;
+}
+
+double FrameNav::mf_shift(const Movie& m, i64 t) {
+    if (m.v().edits.size() == 1) return m.seconds(map_video(m, t).toff);
+    double empty = 0;
+    for (const Edit& e : m.v().edits)
+        if (e.media < 0 && rescale(e.start, m.v().timescale, m.timescale) < t) empty += double(e.dur) / m.timescale;
+    return empty;
 }
 
 i64 FrameNav::frame_at(const Movie& m, i64 t) {

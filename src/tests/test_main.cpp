@@ -1,0 +1,148 @@
+// Pruebas rápidas sin herramientas externas. Se ejecutan desde la raíz del proyecto.
+#include <windows.h>
+#include <stdio.h>
+#include "../core/cli.h"
+#include "../core/json.h"
+#include "../platform/export_job.h"
+#include "../ui/strings.h"
+
+using namespace lc;
+
+static int g_fail, g_count;
+#define CHECK(x) do { g_count++; if (!(x)) { g_fail++; printf("FALLA %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+static void test_format() {
+    CHECK(format_time(17.3, 1, L',') == L"00:17,3");
+    CHECK(format_time(3737.04, 2, L'.') == L"1:02:17.04");
+    CHECK(format_time(59.9999, 1, L'.') == L"00:59.9");
+    CHECK(format_time(16.0 - 1e-9, 1, L',') == L"00:16,0");
+    CHECK(format_size(999, L',') == L"999 B");
+    CHECK(format_size(1536, L',') == L"1,5 KB");
+    CHECK(format_size(5612652882ull, L'.') == L"5.2 GB");
+    double t = 0;
+    CHECK(parse_time(L"17.3", t) && t > 17.2999 && t < 17.3001);
+    CHECK(parse_time(L"1:02:17,5", t) && t == 3737.5);
+    CHECK(parse_time(L"2:05", t) && t == 125);
+    CHECK(!parse_time(L"", t) && !parse_time(L"1:75", t) && !parse_time(L"abc", t) && !parse_time(L"-3", t) && !parse_time(L"1:2:3:4", t));
+    CHECK(to_utf8(L"ñ\xD83D\xDE00") == "\xC3\xB1\xF0\x9F\x98\x80");
+    CHECK(to_utf8(std::wstring(1, wchar_t(0xD800))) == "\xEF\xBF\xBD");
+    Json j;
+    j.open(nullptr, '{').str("a", std::string("x\"\\\n")).number("b", 7).seconds("c", 1.25).close('}');
+    CHECK(j.text == "{\"a\":\"x\\\"\\\\\\u000a\",\"b\":7,\"c\":1.250000}");
+}
+
+static void test_cli() {
+    Cli c;
+    CHECK(parse_cli({L"a.mp4"}, c) && !c.automatic);
+    CHECK(parse_cli({L"a.mp4", L"--in", L"17.3", L"--out", L"41.7", L"--o", L"b.mp4", L"--exact"}, c) && c.automatic && c.exact && c.output == L"b.mp4");
+    CHECK(c.segments.size() == 1 && c.segments[0].in == 17.3 && c.segments[0].out == 41.7);
+    CHECK(parse_cli({L"a.mp4", L"--in", L"1", L"--out", L"2", L"--in", L"3", L"b.mp4", L"--out", L"4", L"c.mp4", L"--o", L"d.mp4"}, c));
+    CHECK(c.segments.size() == 4 && c.segments[1].out < 0 && c.segments[2].file == 1 && c.segments[2].in == 0 && c.segments[3].file == 2);
+    CHECK(!parse_cli({L"a.mp4", L"--in"}, c) && !parse_cli({L"a.mp4", L"--in", L"5", L"--out", L"4"}, c));
+    CHECK(!parse_cli({L"--in", L"5"}, c) && !parse_cli({L"a.mp4", L"--nada", L"5"}, c));
+}
+
+static std::vector<std::wstring> files_in(const wchar_t* dir) {
+    std::vector<std::wstring> r;
+    WIN32_FIND_DATAW f;
+    const HANDLE h = FindFirstFileW((std::wstring(dir) + L"\\*.m*").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return r;
+    do r.push_back(std::wstring(dir) + L"\\" + f.cFileName); while (FindNextFileW(h, &f));
+    FindClose(h);
+    return r;
+}
+
+static size_t count_files(const std::wstring& dir) {
+    size_t n = 0;
+    WIN32_FIND_DATAW f;
+    const HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) n++; while (FindNextFileW(h, &f));
+    FindClose(h);
+    return n;
+}
+
+struct CancelAt final : Progress {
+    bool step(u64, u64) override { return false; }
+};
+
+static void test_export() {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"lightcut-test-" + format_number(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring in = dir + L"\\v\x00eddeo #1%.mp4", link = dir + L"\\enlace.mp4", out = dir + L"\\salida.mp4";
+    CHECK(CopyFileW(L"src\\tests\\seeds\\avc.mp4", in.c_str(), TRUE));
+
+    {
+        FileSource s;
+        Movie m;
+        CHECK(s.open(in.c_str()) == Err::Ok && open_movie(s, m) == Err::Ok);
+        const FileSource* src[] = {&s};
+        Plan p;
+        CHECK(make_plan({&m}, {{0, 0.7, 1.5}}, {false, false}, p) == Err::Ok);
+        CHECK((p.warnings & kWarnStartMoved) && p.segs[0].real_in < 0.7 && !(p.warnings & kWarnHidden));
+        CHECK(!start_notice(p.segs[0]).empty());
+
+        // El original jamás se toca, tampoco a través de otro nombre.
+        CHECK(export_movie(p, src, 1, in, nullptr).err == Err::SameFile);
+        CHECK(CreateHardLinkW(link.c_str(), in.c_str(), nullptr));
+        CHECK(export_movie(p, src, 1, link, nullptr).err == Err::SameFile);
+        DeleteFileW(link.c_str());
+
+        // Cancelar o fallar no deja temporales.
+        CancelAt c;
+        CHECK(export_movie(p, src, 1, out, &c).err == Err::Cancelled && count_files(dir) == 1);
+        CHECK(export_movie(p, src, 1, dir + L"\\no\\existe.mp4", nullptr).err != Err::Ok && count_files(dir) == 1);
+
+        CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Ok && count_files(dir) == 2);
+        CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Exists && count_files(dir) == 2);
+        CHECK(free_name(out, L"corte") == dir + L"\\salida (corte).mp4");
+
+        CHECK(make_plan({&m}, {{0, 0.7, 1.5}}, {true, false}, p) == Err::Ok && (p.warnings & kWarnHidden) && p.segs[0].real_in > 0.6);
+        CHECK(make_plan({&m}, {{0, 5, 9}}, {false, false}, p) == Err::EmptyRange);
+        CHECK(make_plan({&m}, {{0, 0, 0.6}, {0, 0.7, 1.5}}, {false, false}, p) == Err::NoKeyInGap);
+
+        FileSource s2;
+        Movie m2;
+        JoinDiff d;
+        CHECK(s2.open(L"src\\tests\\seeds\\hevc.mp4") == Err::Ok && open_movie(s2, m2) == Err::Ok);
+        CHECK(can_join(m, m, d) == Err::Ok);
+        CHECK(can_join(m, m2, d) == Err::JoinMismatch && d.what == JoinDiff::VideoCodec && !diff_text(d).empty());
+        FileSource s3;
+        Movie m3;
+        CHECK(s3.open(out.c_str()) == Err::Ok && open_movie(s3, m3) == Err::Ok && can_join(m, m3, d) == Err::Ok);
+
+        // Navegación: ir y volver un fotograma deja en el mismo sitio.
+        const i64 t = FrameNav::frame_at(m, m.end_ticks() / 2), n = FrameNav::step(m, t, 1);
+        CHECK(n > t && FrameNav::step(m, n, -1) == t && FrameNav::frame_end(m, t) == n);
+        CHECK(FrameNav::key(m, t, 0) <= t && FrameNav::key(m, t, 1) > t);
+    }
+    DeleteFileW(in.c_str());
+    DeleteFileW(out.c_str());
+    CHECK(RemoveDirectoryW(dir.c_str()));
+}
+
+static void test_damaged() {
+    const std::vector<std::wstring> f = files_in(L"src\\tests\\crashes");
+    CHECK(f.size() >= 9);
+    for (const std::wstring& x : f) {
+        FileSource s;
+        Movie m;
+        Plan p;
+        CHECK(s.open(x.c_str()) == Err::Ok);
+        const Err e = open_movie(s, m);  // no debe caerse; puede rechazarlo o no
+        if (e == Err::Ok) make_plan({&m}, {{0, 0.2, 1.5}}, {false, false}, p);
+        else CHECK(error_text(e)[0]);
+    }
+}
+
+int main() {
+    test_format();
+    test_cli();
+    test_damaged();
+    test_export();
+    printf("%d comprobaciones, %d fallas\n", g_count, g_fail);
+    puts(g_fail ? "TEST_FAIL" : "TEST_OK");
+    return g_fail != 0;
+}
