@@ -155,6 +155,7 @@ def main():
     jobs.append(("h264_open.mp4 hueco sin clave limpia se rechaza", [p("h264_open.mp4"), "--in", "0", "--out", "2", "--in", "6"], (2,)))
     # La clave del tercer tramo cambia de tipo al empalmar; el primero, que la contiene, no.
     jobs.append(("hevc_open.mp4 tramos desordenados", [p("hevc_open.mp4"), "--in", "0", "--out", "6", "--in", "10", "--out", "11", "--in", "3.2", "--out", "5"], (0, 1)))
+    jobs.append(("hevc_open.mp4 dos veces desde la misma clave", [p("hevc_open.mp4"), "--in", "5", "--out", "6", "--in", "5", "--out", "7"], (0, 1)))
     jobs.append(("audio_corto.mp4 exacto tras el audio", [p("audio_corto.mp4"), "--in", "7", "--exact"], (0, 1), 0))
     jobs.append(("audio_corto.mp4 parte sin audio", [p("audio_corto.mp4"), "--in", "7"], (0, 1)))
     jobs.append(("audio_largo.mp4 avisa lo que sobra", [p("audio_largo.mp4")], (1,)))

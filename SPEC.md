@@ -26,6 +26,7 @@ La ventana y `--in/--out` usan exactamente el mismo camino.
 |---|---|---|
 | Tablas | Se leen por ventanas de 64 KB y se recorren con un cursor con puntos de control | Un archivo no puede pedir memoria con números inventados; 2 h de video usan < 2 MB |
 | Índice de salida | Se emite dos veces: contar y escribir | No hace falta tener el `moov` completo en memoria |
+| Trabajo | `Source::spend` cuenta los pasos y `cap` los limita según el tamaño del índice | Un archivo de 1 MB pensado para eso tuvo ocupado al motor 52 s; ahora se rechaza en 0,1 s. Los videos reales medidos gastan menos del 3 % del tope |
 | Copia | Lectura con caché, escritura sin caché, dos hilos y 4 búferes de 4 MB | Supera a `CopyFileEx` sin llenar la caché del sistema |
 | Datos | Mismo orden relativo que en el origen | La copia es casi una lectura continua |
 | Excepciones | Sin ellas; `src/runtime.cpp` reemplaza las partes de libstdc++ que las arrastran | 337 → 116 KB en el primer motor |
@@ -38,9 +39,11 @@ La ventana y `--in/--out` usan exactamente el mismo camino.
   hay reproductores que lo ignoran, y lo oculto sigue dentro del archivo.
 - El final es exacto. Si hay fotogramas B, se copian los que hagan falta para decodificar el último y la edición termina donde se pidió.
 - GOP abierto: los fotogramas que se ven antes que la clave se quitan. En un empalme HEVC, la clave CRA pasa a BLA_N_LP, el cambio previsto por el estándar.
-- Quitar una parte es exportar dos segmentos en un archivo. Todo empalme empieza en una clave.
+- Quitar una parte es exportar dos segmentos en un archivo. Todo empalme empieza en una clave que esté dentro de lo que se quita; si no la hay, se explica y no se corta.
+- Unir exige el mismo códec, resolución, configuración y orientación.
 - Audio: se copia desde el paquete anterior (preparación del decodificador) y la edición lo alinea con error ≤ 1 ms.
-- Se conservan pistas, rotación, color, HDR, fechas y ubicación. Lo que no se puede conservar se avisa antes.
+- Se conservan pistas, rotación, color, HDR, fechas y ubicación. Lo que no se puede conservar se avisa antes, también el sonido o texto que queda fuera de la duración del video.
+- "Quitar ubicación y datos personales" elimina fechas, `udta`, `meta`, `uuid`, nombres de pista y de codificador, y las pistas de datos y de subtítulos (hay drones que guardan ahí la ruta GPS). Los subtítulos quitados se avisan. No analiza lo que la cámara haya puesto dentro del propio flujo de video.
 
 ### Empalmes: lista de edición o fotograma clave
 
@@ -78,7 +81,8 @@ Consecuencias en LightCut:
 1. El original se abre solo para lectura. El destino se compara por identidad de archivo, no por nombre: un enlace duro también se rechaza. Nunca se reemplaza un archivo existente.
 2. Antes de empezar: espacio libre y límite de 4 GB de FAT32.
 3. Se escribe un temporal en la carpeta de destino, se vuelve a leer su índice completo y se compara muestra por muestra con el plan (tamaño, duración, orden, clave, posición).
-4. Recién entonces se renombra. Si se cancela o falla algo, el temporal se borra.
+4. Solo entonces se renombra. Si se cancela o falla algo, el temporal se borra. Mientras se escribe está marcado para borrarse, así que también desaparece si el proceso muere.
+5. `--json` solo reemplaza un archivo vacío o un informe anterior de LightCut.
 
 ## Casos borde
 
@@ -87,8 +91,10 @@ Consecuencias en LightCut:
 | MKV, AVI, MP4 fragmentado, cifrado | Mensaje claro, sin abrir |
 | Códec que Windows no reproduce (HEVC sin extensión) | Se corta por tiempo; se explica cómo habilitarlo |
 | Sin audio, varios audios, subtítulos, código de tiempo | Se conservan; lo que no se puede, se avisa |
-| Unir con códec, resolución o configuración distinta | Se explica qué difiere y en qué archivo |
-| Quitar un tramo sin ninguna clave después | Mensaje: no hay fotograma clave en ese hueco |
+| Unir con códec, resolución, configuración u orientación distinta | Se explica qué difiere y en qué archivo |
+| Quitar un tramo sin una clave donde empalmar | Mensaje según el caso: ampliar la parte, o el video solo se puede recortar por los extremos (H.264 de GOP abierto) |
+| Audio que termina antes del inicio exacto | La pista no se copia: no quedaría nada que oír |
+| Más de 1000 ediciones por pista, 64 pistas o 50 millones de muestras con tamaño propio | Mensaje: supera los límites admitidos |
 | Edición original con parte oculta | No se revela al cortar |
 | Salida > 4 GB | `co64` |
 | Índice con tablas que no coinciden | Se usa la parte común y se avisa |
@@ -104,7 +110,7 @@ Consecuencias en LightCut:
 
 | Qué | Cómo |
 |---|---|
-| Unitarias | `scripts\build.bat` → `TEST_OK`: formato, CLI, JSON, plan, exportación, cancelación, no tocar el original, 9 archivos dañados |
+| Unitarias | `scripts\build.bat` → `TEST_OK`: formato, CLI, JSON, plan, exportación, cancelación, no tocar el original, 9 archivos dañados y 3 hechos para demorar |
 | Cortes | `src/tests/verify_cuts.py`: por corte, MD5 de cada fotograma, tiempos, desfase de audio por correlación de ruido, ffprobe sin errores |
 | Archivos hostiles | `scripts/fuzz.sh` con ASan y UBSan |
 | Ventana | `src/tests/shots.py` (capturas), `uia.ps1` (accesibilidad), `bench_ui.py` (arranque y memoria) |

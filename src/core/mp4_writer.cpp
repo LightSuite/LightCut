@@ -729,7 +729,7 @@ Err validate_output(const Plan& p, Source& out, int* where) {
                     const size_t n = min_of<size_t>(x.size, sizeof p1);
                     if (!out.read(y.off, p1, n) || !p.movies[x.src]->src->read(off, p2, n)) return reject(__LINE__);
                     for (const Patch& h : p.patches)
-                        if (h.src == x.src && h.off >= off && h.off < off + n) p2[h.off - off] = h.value;
+                        if (h.src == x.src && h.block == x.block && h.off >= off && h.off < off + n) p2[h.off - off] = h.value;
                     if (memcmp(p1, p2, n)) return reject(__LINE__);
                 }
                 left -= y.count;
