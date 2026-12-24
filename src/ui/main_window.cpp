@@ -1196,6 +1196,7 @@ void MainWindow::paint_widget(const Widget& w) {
     case Kind::Handle:
         cv_.fill(w.r, w.enabled ? pal_.accent : pal_.muted, 4);
         if (hot) cv_.fill(w.r, 0xFFFFFF, 4, 0.18f);
+        if (pal_.contrast) cv_.stroke(w.r, pal_.back, 4, 2);
         cv_.text(w.label, w.r, Font::Small, pal_.on_accent, Align::Center);
         break;
     case Kind::Text: break;
@@ -1339,13 +1340,16 @@ void MainWindow::paint_timeline() {
     for (auto it = std::lower_bound(keys_.begin(), keys_.end(), i64(v0_)); it != keys_.end() && double(*it) <= v1_; ++it) {
         const float x = x_of(double(*it));
         if (x - last < 4) continue;
-        cv_.fill({x, tl_.b() - 9, 1, 9}, pal_.text, 0, 0.75f);
+        // En alto contraste la selección usa el color de resalte: sobre ella va su color de texto.
+        const bool over = pal_.contrast && ((*it >= marks_.in && *it < marks_.out) != marks_.remove);
+        cv_.fill({x, tl_.b() - 9, 1, 9}, over ? pal_.on_accent : pal_.text, 0, pal_.contrast ? 1 : 0.75f);
         last = x;
     }
     if (pal_.contrast) cv_.stroke(tl_, pal_.line, 5);
 
     const float px = x_of(double(pos_));
     if (px >= tl_.x - 1 && px <= tl_.r() + 1) {
+        if (pal_.contrast) cv_.fill({px - 2, tl_.y - 4, 4, tl_.h + 8}, pal_.back);
         cv_.fill({px - 1, tl_.y - 4, 2, tl_.h + 8}, pal_.text);
         cv_.triangle(px, tl_.y - 8, 6, pal_.text);
     }
