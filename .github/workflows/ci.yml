@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Compila y prueba. build.ps1 falla si el exe pasa de 500 KB o importa una DLL que no es de Windows.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Compilar y probar
+        shell: cmd
+        run: scripts\build.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LightCut
+          path: build/LightCut.exe
+
+  # Cortes reales contra FFmpeg: MD5 de cada fotograma y desfase de audio.
+  cortes:
+    needs: windows
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: LightCut
+          path: build
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          update: false
+          install: mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-python-numpy
+      - name: Verificar cortes
+        shell: msys2 {0}
+        run: |
+          bash src/tests/make_media.sh media
+          python src/tests/verify_cuts.py build/LightCut.exe media "" ${{ matrix.parte }}/4
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Archivos dañados con ASan y UBSan
+        run: |
+          bash scripts/fuzz.sh --file src/tests/crashes/*.mp4 src/tests/seeds/*
+          bash scripts/fuzz.sh 100000 src/tests/seeds/*

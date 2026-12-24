@@ -98,7 +98,7 @@ bool MainWindow::create(HINSTANCE inst, const std::vector<std::wstring>& files) 
 #ifdef LIGHTCUT_TEST_SCALE  // capturas a otra escala sin tocar la del monitor
     s_ = LIGHTCUT_TEST_SCALE;
 #endif
-    video_ = CreateWindowExW(0, L"LightCutVideo", L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 16, 16, h_, nullptr, inst, nullptr);
+    video_ = CreateWindowExW(0, L"LightCutVideo", tr(L"Vista previa", L"Preview"), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 16, 16, h_, nullptr, inst, nullptr);
     apply_window_theme(h_, pal_);
 
     // Tamaño guardado, sin salirse nunca del monitor.
@@ -384,6 +384,7 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     refresh();
     UpdateWindow(h_);  // la línea de tiempo aparece antes de cargar el reproductor
     player_.open(video_, h_, kMsgPlayer, doc_->path.c_str());
+    go(pos_);  // puede haber una parte oculta antes del comienzo
     place_video();
     refresh();
 }

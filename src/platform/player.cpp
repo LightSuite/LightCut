@@ -24,6 +24,8 @@ struct Api {
     decltype(&D3D11CreateDevice) device;
 } g_api;
 
+constexpr WPARAM kStarted = 0xFFFF;  // propio; los de MF_MEDIA_ENGINE_EVENT no llegan ahí
+
 HMODULE system_dll(const wchar_t* n) { return LoadLibraryExW(n, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
 
 // Vive más que el Player: Media Foundation puede avisar durante el cierre.
@@ -57,14 +59,23 @@ template <class T> void drop(T*& p) {
 
 }  // namespace
 
+// Cargar todo esto tarda: va en otro hilo para que la línea de tiempo responda enseguida.
+DWORD WINAPI Player::start_thread(void* self) {
+    Player* p = static_cast<Player*>(self);
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    p->mf_ok_ = p->start_mf();
+    system_dll(L"mfmediaengine.dll");
+    CoUninitialize();
+    PostMessageW(p->notify_, p->msg_, kStarted, 0);
+    return 0;
+}
+
 bool Player::start_mf() {
-    if (mf_) return true;
     const HMODULE plat = system_dll(L"mfplat.dll");
     if (!bind(plat, "MFStartup", g_api.startup) || !bind(plat, "MFShutdown", g_api.shutdown) ||
         !bind(plat, "MFCreateAttributes", g_api.attributes) || !bind(plat, "MFCreateFile", g_api.file))
         return false;  // ediciones N de Windows sin el paquete multimedia
     if (FAILED(g_api.startup(MF_VERSION, MFSTARTUP_LITE))) return false;
-    mf_ = true;
 
     // Decodificación por hardware si se puede; si no, el motor usa la CPU.
     ID3D11Device* dev = nullptr;
@@ -88,21 +99,29 @@ bool Player::start_mf() {
 bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
     close();
     video_ = video;
-    state_ = PlayerState::Failed;
-    if (!start_mf()) return false;
+    notify_ = notify;
+    msg_ = msg;
+    path_ = path;
+    state_ = PlayerState::Loading;
+    if (mf_ok_ && !thread_) return create();
+    if (!thread_) thread_ = CreateThread(nullptr, 0, start_thread, this, 0, nullptr);
+    if (!thread_) state_ = PlayerState::Failed;
+    return thread_ != nullptr;
+}
 
+bool Player::create() {
     IMFMediaEngineClassFactory* factory = nullptr;
     IMFAttributes* attr = nullptr;
     IMFMediaEngine* base = nullptr;
     IMFByteStream* bytes = nullptr;
     Notify* n = new Notify;
-    n->hwnd = notify;
-    n->msg = msg;
+    n->hwnd = notify_;
+    n->msg = msg_;
     n->generation = ++generation_;
     bool ok = SUCCEEDED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IMFMediaEngineClassFactory,
                                          reinterpret_cast<void**>(&factory))) &&
               SUCCEEDED(g_api.attributes(&attr, 4)) && SUCCEEDED(attr->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, n)) &&
-              SUCCEEDED(attr->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, UINT64(reinterpret_cast<UINT_PTR>(video)))) &&
+              SUCCEEDED(attr->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, UINT64(reinterpret_cast<UINT_PTR>(video_)))) &&
               (!manager_ || SUCCEEDED(attr->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager_))) &&
               SUCCEEDED(factory->CreateInstance(0, attr, &base)) &&
               SUCCEEDED(base->QueryInterface(IID_IMFMediaEngineEx, reinterpret_cast<void**>(&engine_)));
@@ -110,8 +129,8 @@ bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
         engine_->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
         engine_->SetAutoPlay(FALSE);
         // Por flujo y no por URL: así sirven nombres con #, % o acentos.
-        const BSTR url = SysAllocString(path);
-        ok = url && SUCCEEDED(g_api.file(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, path, &bytes)) &&
+        const BSTR url = SysAllocString(path_.c_str());
+        ok = url && SUCCEEDED(g_api.file(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, path_.c_str(), &bytes)) &&
              SUCCEEDED(engine_->SetSourceFromByteStream(bytes, url));
         SysFreeString(url);
     }
@@ -120,9 +139,8 @@ bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
     drop(attr);
     drop(factory);
     n->Release();
-    if (!ok) { close(); state_ = PlayerState::Failed; return false; }
-    state_ = PlayerState::Loading;
-    return true;
+    if (!ok) { close(); state_ = PlayerState::Failed; }
+    return ok;
 }
 
 void Player::close() {
@@ -136,12 +154,25 @@ void Player::close() {
 
 void Player::shutdown() {
     close();
+    join();
     drop(manager_);
-    if (mf_) g_api.shutdown();
-    mf_ = false;
+    if (mf_ok_) g_api.shutdown();
+    mf_ok_ = false;
+}
+
+void Player::join() {
+    if (!thread_) return;
+    WaitForSingleObject(thread_, INFINITE);
+    CloseHandle(thread_);
+    thread_ = nullptr;
 }
 
 void Player::on_event(WPARAM event, LPARAM generation) {
+    if (event == kStarted) {
+        join();
+        if (state_ == PlayerState::Loading && !engine_ && (!mf_ok_ || !create())) state_ = PlayerState::Failed;
+        return;
+    }
     if (!engine_ || LONG(generation) != generation_) return;
     switch (event) {
     case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:

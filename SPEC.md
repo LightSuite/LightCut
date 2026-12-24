@@ -1,0 +1,111 @@
+# LightCut: especificación técnica
+
+Corta y une MP4, MOV y M4V sin recodificar. Windows 10 22H2 y 11 x64. Prioridades, en
+orden: no dañar ni perder un video, ser liviano, ser rápido, ser simple.
+
+## Arquitectura
+
+```
+src/core      sin llamadas a Windows; se compila también en Linux para el fuzzing
+  bytes.h, io.h       enteros, escalas de tiempo con __int128, interfaces Source, Sink y Progress
+  mp4_reader          índice MP4: cajas, tablas, Cursor (recorre muestras sin cargar las tablas)
+  mp4_plan            segmentos pedidos -> bloques, muestras, tiempos y ediciones; navegación por fotograma
+  mp4_writer          escribe el índice y copia los datos; vuelve a leer la salida y la compara con el plan
+  cli, json, format   modo automático y textos
+src/platform  archivo, exportación segura, configuración, vista previa (IMFMediaEngine)
+src/ui        ventana, lienzo (DirectWrite + formas propias), temas, UI Automation, textos ES/EN
+src/tests     unitarias, matriz de cortes, fuzzing, mediciones
+```
+
+Un corte pasa siempre por `open_movie` → `make_plan` → `export_movie` → `validate_output`.
+La ventana y `--in/--out` usan exactamente el mismo camino.
+
+### Decisiones
+
+| Tema | Decisión | Motivo |
+|---|---|---|
+| Tablas | Se leen por ventanas de 64 KB y se recorren con un cursor con puntos de control | Un archivo no puede pedir memoria con números inventados; 2 h de video usan < 2 MB |
+| Índice de salida | Se emite dos veces: contar y escribir | No hace falta tener el `moov` completo en memoria |
+| Copia | Lectura con caché, escritura sin caché, dos hilos y 4 búferes de 4 MB | Supera a `CopyFileEx` sin llenar la caché del sistema |
+| Datos | Mismo orden relativo que en el origen | La copia es casi una lectura continua |
+| Excepciones | Sin ellas; `src/runtime.cpp` reemplaza las partes de libstdc++ que las arrastran | 337 → 116 KB en el primer motor |
+| Media Foundation | Se carga al abrir un video, en otro hilo | La ventana vacía no la paga y la línea de tiempo aparece antes |
+
+## Reglas de corte
+
+- El inicio cae en el fotograma clave anterior y la diferencia se muestra antes de cortar.
+- "Inicio exacto" conserva los datos desde la clave y oculta el sobrante con `elst`. Dos avisos:
+  hay reproductores que lo ignoran, y lo oculto sigue dentro del archivo.
+- El final es exacto. Si hay fotogramas B, se copian los que hagan falta para decodificar el último y la edición termina donde se pidió.
+- GOP abierto: los fotogramas que se ven antes que la clave se quitan. En un empalme HEVC, la clave CRA pasa a BLA_N_LP, el cambio previsto por el estándar.
+- Quitar una parte es exportar dos segmentos en un archivo. Todo empalme empieza en una clave.
+- Audio: se copia desde el paquete anterior (preparación del decodificador) y la edición lo alinea con error ≤ 1 ms.
+- Se conservan pistas, rotación, color, HDR, fechas y ubicación. Lo que no se puede conservar se avisa antes.
+
+### Empalmes: lista de edición o fotograma clave
+
+Corte 0–3 s y 8–12 s de un H.264 con fotogramas B y tiempo impreso en la imagen
+(la clave previa a 8 s está en 6,83 s):
+
+| Reproductor | Edición múltiple (continúa en 8,00) | Empalme en clave (continúa en 6,83) |
+|---|---|---|
+| FFmpeg 8.0.1 | Video corrido hasta 100 ms (733 ms en VFR) y audio hasta 21 ms | Exacto |
+| Chromium (Edge) | Se pierden 2 fotogramas antes de la unión | Exacto |
+| VLC 3.0.24 | Deja ver un fotograma oculto (7,967) | Exacto |
+
+**Elegido: empalme en clave con una sola edición.** La primera versión, con ediciones múltiples,
+fallaba en 40 de 292 casos (por eso y por el GOP abierto de H.264); la actual, en ninguno. La diferencia con lo pedido se muestra antes de cortar.
+
+### Inicio exacto según el reproductor
+
+| Reproductor | ¿Lo respeta? |
+|---|---|
+| FFmpeg, ffplay | Sí |
+| Chromium (Edge; Chrome usa el mismo motor) | Sí |
+| VLC 3.0.24 | No: muestra desde la clave |
+| Media Foundation (motor de Películas y TV) | No: muestra desde la clave |
+| Teléfonos | Sin probar |
+
+Media Foundation ignora `elst` si tiene una entrada; con dos o más la aplica, pero descarta los huecos.
+Consecuencias en LightCut:
+
+- La vista previa convierte los tiempos (`FrameNav::mf_shift`): el fotograma mostrado es el que se marca.
+- El primer fotograma de cada corte conserva el retraso respecto de su dts que tenía el original
+  (`spread_head`). Sin esto, un corte VFR quedaba con el audio corrido 380 ms en esos reproductores; ahora, 20 ms o menos.
+
+## Seguridad de los archivos
+
+1. El original se abre solo para lectura. El destino se compara por identidad de archivo, no por nombre: un enlace duro también se rechaza. Nunca se reemplaza un archivo existente.
+2. Antes de empezar: espacio libre y límite de 4 GB de FAT32.
+3. Se escribe un temporal en la carpeta de destino, se vuelve a leer su índice completo y se compara muestra por muestra con el plan (tamaño, duración, orden, clave, posición).
+4. Recién entonces se renombra. Si se cancela o falla algo, el temporal se borra.
+
+## Casos borde
+
+| Caso | Comportamiento |
+|---|---|
+| MKV, AVI, MP4 fragmentado, cifrado | Mensaje claro, sin abrir |
+| Códec que Windows no reproduce (HEVC sin extensión) | Se corta por tiempo; se explica cómo habilitarlo |
+| Sin audio, varios audios, subtítulos, código de tiempo | Se conservan; lo que no se puede, se avisa |
+| Unir con códec, resolución o configuración distinta | Se explica qué difiere y en qué archivo |
+| Quitar un tramo sin ninguna clave después | Mensaje: no hay fotograma clave en ese hueco |
+| Edición original con parte oculta | No se revela al cortar |
+| Salida > 4 GB | `co64` |
+| Índice con tablas que no coinciden | Se usa la parte común y se avisa |
+
+## Riesgos y límites conocidos
+
+- Vista previa: Media Foundation no muestra los últimos 1 o 2 fotogramas de archivos con fotogramas B. El corte sí los incluye.
+- Vista previa: si el archivo retrasa una pista con un hueco inicial, Media Foundation la reproduce sin ese retraso. El corte sí lo conserva.
+- Memoria con vista previa: la mayor parte es del decodificador de Windows y del controlador de video, fuera del control de la app.
+- GCC 15.2 falla con LTO en varias particiones: se usa `-flto-partition=one`.
+
+## Pruebas
+
+| Qué | Cómo |
+|---|---|
+| Unitarias | `scripts\build.bat` → `TEST_OK`: formato, CLI, JSON, plan, exportación, cancelación, no tocar el original, 9 archivos dañados |
+| Cortes | `src/tests/verify_cuts.py`: por corte, MD5 de cada fotograma, tiempos, desfase de audio por correlación de ruido, ffprobe sin errores |
+| Archivos hostiles | `scripts/fuzz.sh` con ASan y UBSan |
+| Ventana | `src/tests/shots.py` (capturas), `uia.ps1` (accesibilidad), `bench_ui.py` (arranque y memoria) |
+| Motor | `src/tests/bench.py` (velocidad y memoria), `mf_times.cpp` y `raw_offset.py` (reproductores que ignoran `elst`) |

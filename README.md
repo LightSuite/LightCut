@@ -1,0 +1,55 @@
+# LightCut
+
+Corta y une videos MP4, MOV y M4V **sin recodificar**: la calidad no cambia y tarda lo mismo que copiar el archivo.
+Un solo .exe portable para Windows 10 22H2 y 11 de 64 bits. Sin instalación, red, telemetría ni permisos de administrador.
+
+![LightCut](docs/screenshots/oscuro-100.png)
+
+## Uso
+
+1. Suelta un video en la ventana.
+2. Marca el inicio y el fin: arrastra las manijas o usa **I** y **O**.
+3. Pulsa **Cortar**. El resultado queda junto al original, que nunca se modifica.
+
+Con **Quitar lo marcado** se elimina una parte del medio. Suelta varios videos a la vez para unirlos.
+
+### Por qué el corte puede empezar un poco antes
+
+Sin recodificar, un video solo puede empezar en un *fotograma clave* (las marcas bajas de la línea de tiempo).
+LightCut usa el anterior y te muestra la diferencia antes de cortar. **Inicio exacto** oculta ese sobrante, con dos límites:
+VLC y Películas y TV lo muestran igual, y lo oculto **sigue dentro del archivo**, así que no sirve para borrar algo privado.
+
+### Atajos
+
+| Tecla | Acción |
+|---|---|
+| Espacio | Reproducir o pausar |
+| I, O | Marcar inicio, marcar fin |
+| ← → | Un fotograma (con Mayús, fotograma clave) |
+| Tab | Recorrer los controles; las flechas mueven la manija enfocada |
+| Ctrl + rueda | Acercar la línea de tiempo |
+| Ctrl + Z, Ctrl + O, Ctrl + S | Deshacer, abrir, cortar y guardar como |
+
+### Línea de comandos
+
+```
+LightCut.exe video.mp4 --in 17.3 --out 41.7 --o salida.mp4 [--exact] [--strip-metadata] [--json info.json]
+```
+
+Repite `--in` y `--out` para conservar varias partes, o indica varios archivos para unirlos. `--dry-run` solo informa.
+Devuelve 0 si salió bien, 1 si hay avisos y 2 si hubo un error.
+
+## Límites de la versión 0.1
+
+No admite MKV, AVI ni MP4 fragmentado, y no aplica efectos ni recodifica. Para ver videos HEVC, Windows necesita la
+extensión de Microsoft Store; sin ella se pueden cortar igual, guiándose por el tiempo.
+
+## Compilar
+
+Con [MSYS2](https://www.msys2.org) y el paquete `mingw-w64-ucrt-x86_64-gcc`:
+
+```
+scripts\build.bat
+```
+
+Diseño, decisiones y mediciones en [SPEC.md](SPEC.md). Licencia [MIT](LICENSE).

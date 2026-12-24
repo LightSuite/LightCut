@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      SIGN_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+      SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Compilar y probar
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Firmar (si hay certificado)
+        if: env.SIGN_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'LightCut-sign.pfx'
+          try {
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+              $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+              if (-not $tool) { throw 'No se encontro signtool.exe' }
+              & $tool.FullName sign /fd SHA256 /f $pfx /p $env:SIGN_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 build\LightCut.exe
+              if ($LASTEXITCODE) { throw 'Fallo la firma' }
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
+
+      - name: Empaquetar
+        shell: pwsh
+        run: scripts\package.ps1 -Tag $env:GITHUB_REF_NAME
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/dist/LightCut-v*-win64.zip
+
+      - name: Publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem build\dist\*).FullName --title "LightCut $env:GITHUB_REF_NAME" --generate-notes
