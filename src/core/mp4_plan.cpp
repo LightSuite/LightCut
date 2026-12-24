@@ -154,6 +154,11 @@ struct Builder {
 
 bool bad(double x) { return !(x == x) || x > 1e12 || x < -1e12; }
 
+i64 to_ticks(double seconds, u32 ts) {
+    const double x = seconds * ts, top = double(kTimeMax);
+    return x >= top ? kTimeMax : x <= -top ? -kTimeMax : i64(x + (x < 0 ? -0.5 : 0.5));
+}
+
 Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
     const Movie& m = *mv[s.src];
     const Track& v = m.v();
@@ -162,8 +167,8 @@ Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
     info.want_out = s.out;
     if (bad(s.in) || bad(s.out)) return Err::EmptyRange;
     const i64 lo = m.begin_ticks(), hi = m.end_ticks();
-    const i64 T0 = max_of(lo, clamp_time(i64(s.in * v.timescale + (s.in < 0 ? -0.5 : 0.5))));
-    const i64 T1 = min_of(hi, clamp_time(i64(s.out * v.timescale + 0.5)));
+    const i64 T0 = max_of(lo, to_ticks(s.in, v.timescale));
+    const i64 T1 = min_of(hi, to_ticks(s.out, v.timescale));
     if (T1 <= T0) return Err::EmptyRange;
 
     const size_t first_block = blocks.size();
@@ -316,10 +321,12 @@ Err close_piece(OutTrack& t, i64 next_dts, u32 ots, u32 sts) {
 
 Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
     t.samples = t.bytes = 0;
+    u64 listed = 0;
     for (const Piece& q : t.pieces) {
         const Track& s = mv[q.src]->tracks[q.track];
         if (const Err e = bytes_between(*mv[q.src], s, q.a, q.b, t.bytes); e != Err::Ok) return e;
         t.samples += q.b - q.a;
+        if (!s.fixed_size) listed += q.b - q.a;
         if (s.ctts.n || q.cts_add) t.ctts = true;
         i32 low = s.min_cts;
         if (q.b - q.a == 1) {
@@ -329,7 +336,7 @@ Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
         }
         if (rescale(low, ots, s.timescale) + q.cts_add < 0) t.ctts_v1 = true;
     }
-    if (t.samples > 0xFFFFFFFFull || t.bytes > u64(kTimeMax)) return Err::TooLarge;
+    if (t.samples > 0xFFFFFFFFull || listed > 50000000 || t.bytes > u64(kTimeMax)) return Err::TooLarge;
     const Piece& q = t.pieces.back();
     t.media_dur = out_last(q, ots, mv[q.src]->tracks[q.track].timescale) + q.last_dur;
     return Err::Ok;
@@ -345,6 +352,7 @@ Err Builder::cra_patches(const Block& b, u32 block) {
     for (u32 k = 0; end - pos > ln; k++) {
         u8 h[5] = {};
         if (k > 4096) return Err::NoCleanJoin;
+        if (p.patches.size() > 20000 || !m.src->spend(100)) return Err::TooLarge;
         if (!m.src->read(pos, h, ln + 1)) return Err::Read;
         u32 n = 0;
         for (u32 i = 0; i < ln; i++) n = n << 8 | h[i];
@@ -517,6 +525,7 @@ Err Builder::other_track(u32 tmpl) {
         const i64 T0 = b.B + b.toff, T1 = b.M + b.toff;
         const Edit* ed = nullptr;
         i64 best = 0, total = 0, est = 0;
+        if (!m.src->spend(s.edits.size() * 4)) return Err::TooLarge;
         for (const Edit& x : s.edits) {
             if (x.media < 0) continue;
             const i64 xs = rescale(x.start, sv, m.timescale);
@@ -552,12 +561,15 @@ Err Builder::other_track(u32 tmpl) {
         if (!t.pieces.empty()) {
             if (!t0.is_audio()) want = max_of(want, org + at);
             // Recortar el final anterior para que este empiece a tiempo.
+            Cursor back;
+            size_t bound = 0;
             for (u32 guard = 0; !t.pieces.empty(); guard++) {
                 if (guard > 20000) return Err::TooLarge;
                 Piece& q = t.pieces.back();
                 const Track& qs = mv[q.src]->tracks[q.track];
                 Run rl;
-                if (!sample_at(*mv[q.src]->src, qs, q.b - 1, rl)) return Err::Corrupt;
+                if (bound != t.pieces.size()) { back.bind(*mv[q.src]->src, qs); bound = t.pieces.size(); }
+                if (!back.seek(q.b - 1) || !back.next(rl, 1)) return back.err() != Err::Ok ? back.err() : Err::Corrupt;
                 q.dts_last = rl.dts;
                 const i64 room = want - out_last(q, ots, qs.timescale);
                 const i64 need = t0.is_audio() ? max_of<i64>(1, rescale(rl.dur, ots, qs.timescale) / 2) : 1;
@@ -598,6 +610,7 @@ void Builder::check_outside(const Track& t) {
         if (ti < 0) continue;
         const u32 sv = vts(b.src);
         const i64 lo = m.begin_ticks(), hi = m.end_ticks(), slack = sv / 5;
+        if (!m.src->spend(m.tracks[size_t(ti)].edits.size() * 4)) return;  // el plan falla enseguida por el mismo tope
         for (const Edit& e : m.tracks[size_t(ti)].edits) {
             if (e.media < 0) continue;
             const Track& s = m.tracks[size_t(ti)];
@@ -817,10 +830,11 @@ VideoMap map_video(const Movie& m, i64 t) {
     const Track& v = m.v();
     VideoMap best;
     i64 dist = kTimeMax * 2;
+    const i64 end = m.end_ticks();
     for (const Edit& e : v.edits) {
         if (e.media < 0) continue;
         const i64 es = rescale(e.start, v.timescale, m.timescale);
-        const i64 ee = min_of(m.end_ticks(), clamp_time(es + rescale(e.dur, v.timescale, m.timescale)));
+        const i64 ee = min_of(end, clamp_time(es + rescale(e.dur, v.timescale, m.timescale)));
         const i64 d = t < es ? es - t : t >= ee ? t - ee + 1 : 0;
         if (d < dist) { dist = d; best = {es - e.media, es, ee}; }
     }
@@ -829,7 +843,7 @@ VideoMap map_video(const Movie& m, i64 t) {
 
 }  // namespace
 
-Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p) {
+static Err build_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p) {
     p = Plan();
     p.movies = movies;
     p.opt = opt;
@@ -884,6 +898,13 @@ Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& seg
         if (m->top_meta_lost && !opt.strip) p.warnings |= kWarnTopMeta;
     }
     return Err::Ok;
+}
+
+Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p) {
+    for (Movie* m : movies) m->src->cap(m->moov.size);
+    const Err e = build_plan(movies, segs, opt, p);
+    for (Movie* m : movies) m->src->uncap();
+    return e;
 }
 
 Err can_join(Movie& a, Movie& b, JoinDiff& d) {
@@ -947,14 +968,13 @@ i64 FrameNav::key(const Movie& m, i64 t, int dir) {
     return t;
 }
 
-bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max) {
-    out.clear();
+static bool gather_keys(const Movie& m, std::vector<i64>& out, size_t max) {
     const Track& v = m.v();
-    if (v.all_sync()) return false;
     Cursor c(*m.src, v);
     Run r;
     while (c.next(r)) {
         if (!r.key) continue;
+        if (!m.src->spend(v.edits.size() * 4)) return false;
         for (const Edit& e : v.edits) {
             if (e.media < 0) continue;
             const i64 es = rescale(e.start, v.timescale, m.timescale);
@@ -965,7 +985,16 @@ bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max) {
             out.push_back(t);
         }
     }
-    return true;
+    return c.err() == Err::Ok;
+}
+
+bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max) {
+    out.clear();
+    if (m.v().all_sync()) return false;
+    m.src->cap(m.moov.size);
+    const bool ok = gather_keys(m, out, max);
+    m.src->uncap();
+    return ok;
 }
 
 }  // namespace lc

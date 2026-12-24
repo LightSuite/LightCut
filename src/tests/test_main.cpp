@@ -171,10 +171,28 @@ static void test_damaged() {
     }
 }
 
+// Archivos pequeños hechos para que el trabajo crezca con el cuadrado de su tamaño.
+static void test_slow() {
+    for (const std::wstring& x : files_in(L"src\\tests\\slow")) {
+        FileSource s;
+        Movie m;
+        Plan p;
+        WriteResult w;
+        CHECK(s.open(x.c_str()) == Err::Ok);
+        const ULONGLONG t0 = GetTickCount64();
+        Err e = open_movie(s, m);
+        if (e == Err::Ok) e = make_plan({&m}, {{0, 0, 1e6}}, {false, false}, p);
+        if (e == Err::Ok) e = measure(p, w);
+        CHECK(e == Err::Ok || e == Err::TooLarge);
+        CHECK(GetTickCount64() - t0 < 3000);
+    }
+}
+
 int main() {
     test_format();
     test_cli();
     test_damaged();
+    test_slow();
     test_export();
     printf("%d comprobaciones, %d fallas\n", g_count, g_fail);
     puts(g_fail ? "TEST_FAIL" : "TEST_OK");

@@ -58,7 +58,9 @@ public:
         o.piece = u32(piece_);
         o.block = q.block;
         o.new_chunk = r.new_chunk;
-        o.cts = i32(rescale(r.cts, ts_, s.timescale) + q.cts_add);
+        const i64 cts = rescale(r.cts, ts_, s.timescale) + q.cts_add;
+        if (cts != i32(cts)) { err_ = Err::TooLarge; return false; }
+        o.cts = i32(cts);
         if (left == 1) o.dur = q.last_dur;
         else if (scaled) o.dur = u32(rescale(r.dts + r.dur - q.dts_a, ts_, s.timescale) - rescale(r.dts - q.dts_a, ts_, s.timescale));
         else o.dur = r.dur;
@@ -80,10 +82,12 @@ private:
 // que tenían en el origen. Así la copia es casi una lectura continua.
 class Merger {
 public:
-    explicit Merger(const Plan& p) : p_(p), it_(p.tracks.size()), run_(p.tracks.size()), have_(p.tracks.size(), 0), blk_(p.tracks.size(), -1) {
+    explicit Merger(const Plan& p, Progress* progress = nullptr) : p_(p), progress_(progress), it_(p.tracks.size()), run_(p.tracks.size()), have_(p.tracks.size(), 0), blk_(p.tracks.size(), -1) {
         for (size_t i = 0; i < it_.size(); i++) it_[i].bind(p, p.tracks[i]);
     }
     bool next(u32& track, OutRun& r) {
+        if (!p_.movies[0]->src->spend(1 + it_.size() / 8)) { err_ = Err::TooLarge; return false; }
+        if (progress_ && !(++steps_ & 0xFFFF) && !progress_->step(0, p_.data)) { err_ = Err::Cancelled; return false; }
         for (;;) {
             size_t best = it_.size();
             bool pending = false;
@@ -108,6 +112,8 @@ public:
     Err err() const { return err_; }
 private:
     const Plan& p_;
+    Progress* progress_;
+    u32 steps_ = 0;
     std::vector<TrackIter> it_;
     std::vector<OutRun> run_;
     std::vector<u8> have_;
@@ -119,7 +125,7 @@ private:
 // Agrupa las muestras en trozos de salida.
 class ChunkIter {
 public:
-    explicit ChunkIter(const Plan& p) : m_(p), n_(p.tracks.size()) { have_ = m_.next(track_, run_); }
+    ChunkIter(const Plan& p, Progress* progress) : m_(p, progress), n_(p.tracks.size()) { have_ = m_.next(track_, run_); }
     // Trozo: pista, muestras, descripción y desplazamiento relativo al inicio de los datos.
     bool next(u32& track, u32& count, u32& desc, u64& off) {
         if (!have_) return false;
@@ -244,7 +250,7 @@ private:
 
 class MovieWriter {
 public:
-    MovieWriter(const Plan& p, Emitter& w) : p_(p), w_(w), m0_(*p.movies[0]), s0_(*p.movies[0]->src) {}
+    MovieWriter(const Plan& p, Emitter& w, Progress* progress) : p_(p), w_(w), progress_(progress), m0_(*p.movies[0]), s0_(*p.movies[0]->src) {}
 
     void header(bool co64, u64 data_base) {
         co64_ = co64;
@@ -346,6 +352,7 @@ private:
             ids.clear();
             for (u64 i = 0; i + 4 <= r.len() && i < 4 * 1024; i += 4) {
                 u8 v[4];
+                if (!s0_.spend(100)) { w_.fail(Err::TooLarge); return; }
                 if (!s0_.read(r.body() + i, v, 4)) { w_.fail(Err::Read); return; }
                 if (track_kept(rd32(v))) ids.push_back(rd32(v));
             }
@@ -358,6 +365,17 @@ private:
         if (open) w_.end(o);
     }
 
+    static bool private_box(u32 t) { return t == cc("udta") || t == cc("meta") || t == cc("uuid"); }
+
+    void hdlr(const Box& b) {  // sin el nombre, que suele delatar la cámara
+        u8 h[24] = {};
+        if (!s0_.read(b.body(), h, size_t(min_of<u64>(b.len(), 24)))) { w_.fail(Err::Read); return; }
+        const Emitter::Open x = w_.begin(cc("hdlr"));
+        w_.bytes(h, 24);
+        w_.u8v(0);
+        w_.end(x);
+    }
+
     void mdia(const Box& m, u32 ti) {
         const OutTrack& t = p_.tracks[ti];
         const Track& s = m0_.tracks[t.tmpl];
@@ -366,23 +384,19 @@ private:
         Box b;
         while (it.next(b)) {
             if (b.type == cc("mdhd")) timed(b, b.type, s.timescale, t.media_dur, false);
-            else if (b.type == cc("hdlr") && p_.opt.strip) {  // el nombre suele delatar la cámara
-                u8 h[24] = {};
-                if (!s0_.read(b.body(), h, size_t(min_of<u64>(b.len(), 24)))) { w_.fail(Err::Read); return; }
-                const Emitter::Open x = w_.begin(cc("hdlr"));
-                w_.bytes(h, 24);
-                w_.u8v(0);
-                w_.end(x);
-            } else if (b.type == cc("minf")) {
+            else if (b.type == cc("hdlr") && p_.opt.strip) hdlr(b);
+            else if (b.type == cc("minf")) {
                 const Emitter::Open x = w_.begin(cc("minf"));
                 BoxIter mi(s0_, b.body(), b.end());
                 Box c;
                 while (mi.next(c)) {
                     if (c.type == cc("stbl")) { if (c.off == s.stbl.off) stbl(ti); }
+                    else if (p_.opt.strip && c.type == cc("hdlr")) hdlr(c);
+                    else if (p_.opt.strip && private_box(c.type)) continue;
                     else w_.copy(s0_, c.off, c.size);
                 }
                 w_.end(x);
-            } else if (b.type == cc("free") || b.type == cc("skip") || (p_.opt.strip && b.type == cc("udta"))) {
+            } else if (b.type == cc("free") || b.type == cc("skip") || (p_.opt.strip && private_box(b.type))) {
             } else w_.copy(s0_, b.off, b.size);
         }
         w_.end(o);
@@ -419,8 +433,10 @@ private:
         OutRun r;
         u32 at = 1, entries = 0;
         while (it.next(r)) {
-            if (r.key == key)
+            if (r.key == key) {
+                if (!s0_.spend(r.count)) { w_.fail(Err::TooLarge); return; }
                 for (u32 i = 0; i < r.count; i++, entries++) w_.u32v(at + i);
+            }
             at += r.count;
         }
         w_.fail(it.err());
@@ -434,6 +450,22 @@ private:
         return true;
     }
 
+    void stsd(const Box& b, bool video) {
+        u64 at = b.off;
+        if (p_.opt.strip && video) {  // el nombre del codificador también delata la cámara
+            static const u8 blank[32] = {};
+            BoxIter it(s0_, b.body() + 8, b.end());
+            Box e;
+            while (it.next(e)) {
+                if (e.len() < 78) continue;
+                w_.copy(s0_, at, e.body() + 42 - at);
+                w_.bytes(blank, sizeof blank);
+                at = e.body() + 74;
+            }
+        }
+        w_.copy(s0_, at, b.end() - at);
+    }
+
     void stbl(u32 ti) {
         const OutTrack& t = p_.tracks[ti];
         const Track& s = m0_.tracks[t.tmpl];
@@ -441,7 +473,7 @@ private:
         BoxIter it(s0_, s.stbl.body(), s.stbl.end());
         Box b;
         while (it.next(b))
-            if (b.type == cc("stsd")) { w_.copy(s0_, b.off, b.size); break; }
+            if (b.type == cc("stsd")) { stsd(b, s.is_video()); break; }
 
         runs(cc("stts"), 0, t, [](const OutRun& r) { return r.dur; });
         if (t.ctts) runs(cc("ctts"), t.ctts_v1 ? 1 : 0, t, [](const OutRun& r) { return u32(r.cts); });
@@ -493,6 +525,7 @@ private:
         for (const Piece& q : t.pieces) {
             u64 at = 0, done = q.a;
             for (u32 i = 0; i < g.t.n && done < q.b; i++) {
+                if (!s0_.spend(1)) { w_.fail(Err::TooLarge); return; }
                 const u8* e = win.at(i);
                 if (!e) { w_.fail(Err::Read); return; }
                 const u64 to = at + rd32(e);
@@ -519,18 +552,45 @@ private:
             TrackIter it;
             it.bind(p_, t);
             OutRun r;
-            while (it.next(r))
+            while (it.next(r)) {
+                if (!s0_.spend(r.count)) { w_.fail(Err::TooLarge); return; }
                 for (u32 i = 0; i < r.count; i++) w_.u32v(r.size);
+            }
             w_.fail(it.err());
         }
         w_.end(o);
+    }
+
+    struct Tally { u32 chunks = 0, entries = 0, count = 0, desc = 0; };
+
+    // Al medir basta un solo recorrido para saber cuánto ocuparán las tablas de todas las pistas.
+    void count_chunks() {
+        tally_.resize(p_.tracks.size());
+        ChunkIter it(p_, progress_);
+        u32 track, count, desc;
+        u64 off;
+        while (it.next(track, count, desc, off)) {
+            Tally& t = tally_[track];
+            if (!t.chunks++ || count != t.count || desc != t.desc) t.entries++;
+            t.count = count;
+            t.desc = desc;
+        }
+        w_.fail(it.err());
     }
 
     void chunks(u32 ti, u32 type) {
         const Emitter::Open o = w_.begin(type);
         w_.u32v(0);
         const size_t n = w_.defer();
-        ChunkIter it(p_);
+        if (w_.counting()) {
+            if (tally_.empty()) count_chunks();
+            const u32 k = type == cc("stsc") ? tally_[ti].entries : tally_[ti].chunks;
+            w_.bytes(nullptr, size_t(k) * (type == cc("stsc") ? 12 : type == cc("co64") ? 8 : 4));
+            w_.resolve(n, k);
+            w_.end(o);
+            return;
+        }
+        ChunkIter it(p_, progress_);
         u32 track, count, desc, chunk = 0, entries = 0, pc = 0, pd = 0;
         u64 off;
         while (it.next(track, count, desc, off)) {
@@ -557,19 +617,29 @@ private:
 
     const Plan& p_;
     Emitter& w_;
+    Progress* progress_;
     const Movie& m0_;
     Source& s0_;
+    std::vector<Tally> tally_;
     bool co64_ = false;
     u64 base_ = 0;
 };
 
-Err measure_into(const Plan& p, Emitter& w, WriteResult& r, bool& co64) {
+// Escribe (o mide) todo lo que va antes de los datos. Las tablas de trozos recorren todas las
+// pistas por cada pista, así que el tope de trabajo crece con la cantidad de pistas.
+Err write_header(const Plan& p, Emitter& w, bool co64, u64 data_base, Progress* progress) {
+    for (Movie* m : p.movies) m->src->cap(m->moov.size, 1 + 2 * p.tracks.size());
+    MovieWriter(p, w, progress).header(co64, data_base);
+    for (Movie* m : p.movies) m->src->uncap();
+    return w.err();
+}
+
+Err measure_into(const Plan& p, Emitter& w, WriteResult& r, bool& co64, Progress* progress) {
     if (p.tracks.empty()) return Err::EmptyRange;
     co64 = p.data > 0xF0000000ull;
     for (int k = 0; k < 2; k++) {
         w.start(nullptr);
-        MovieWriter(p, w).header(co64, 0);
-        if (w.err() != Err::Ok) return w.err();
+        if (const Err e = write_header(p, w, co64, 0, progress); e != Err::Ok) return e;
         r.data_off = w.pos();
         r.total = r.data_off + p.data;
         if (co64 || r.total <= 0xFFFFFFFFull) break;
@@ -580,19 +650,18 @@ Err measure_into(const Plan& p, Emitter& w, WriteResult& r, bool& co64) {
 
 }  // namespace
 
-Err measure(const Plan& p, WriteResult& r) {
+Err measure(const Plan& p, WriteResult& r, Progress* progress) {
     Emitter w;
     bool co64;
-    return measure_into(p, w, r, co64);
+    return measure_into(p, w, r, co64, progress);
 }
 
 Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {
     Emitter w;
     bool co64;
-    if (const Err e = measure_into(p, w, r, co64); e != Err::Ok) return e;
+    if (const Err e = measure_into(p, w, r, co64, progress); e != Err::Ok) return e;
     w.start(&out);
-    MovieWriter(p, w).header(co64, r.data_off);
-    if (w.err() != Err::Ok) return w.err();
+    if (const Err e = write_header(p, w, co64, r.data_off, progress); e != Err::Ok) return e;
     if (w.pos() != r.data_off) return Err::Internal;
 
     Merger m(p);

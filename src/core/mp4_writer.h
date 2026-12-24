@@ -10,7 +10,7 @@ struct WriteResult {
 };
 
 // Tamaño exacto de la salida, sin escribir nada.
-Err measure(const Plan& p, WriteResult& r);
+Err measure(const Plan& p, WriteResult& r, Progress* progress = nullptr);
 Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r);
 
 // Relee la salida y la compara muestra a muestra con el plan. where: línea de la

@@ -6,9 +6,11 @@ namespace {
 
 constexpr u32 kWindowBytes = 64 * 1024;
 constexpr u32 kMaxTracks = 64;
-constexpr u32 kMaxEdits = 10000;
+constexpr u32 kMaxEdits = 1000;
 constexpr u32 kMaxTopBoxes = 200000;
 constexpr u32 kRunsPerMark = 1024;
+constexpr u32 kMaxListed = 50000000;  // muestras con tamaño propio: más de nueve días a 60 por segundo
+constexpr u32 kMaxUseless = 100000;   // entradas de tabla que no describen ninguna muestra
 constexpr u64 kMaxUuid = 16u << 20;
 
 bool known_top(u32 t) {
@@ -127,6 +129,22 @@ Err read_codec(Source& s, Track& t, const Box& stsd) {
         t.codec.pcm = want != 0;
         // QuickTime antiguo declara muestras de 1 byte que no lo son.
         if (want ? t.fixed_size != want : t.fixed_size == 1) return Err::LegacyAudio;
+    }
+    return Err::Ok;
+}
+
+// Entradas que ninguna muestra usa. Toda búsqueda que pase por ellas tiene que saltarlas.
+Err check_useless(Source& s, const Table& t, u32 width, bool rising) {
+    TableWindow w;
+    w.bind(&s, t, width);
+    u32 last = 0, bad = 0;
+    for (u32 i = 0; i < t.n; i++) {
+        const u8* p = w.at(i);
+        if (!p) return Err::Read;
+        const u32 v = rd32(p);
+        if (rising ? v <= last : !v) bad++;
+        if (bad > kMaxUseless) return Err::Corrupt;
+        last = max_of(last, v);
     }
     return Err::Ok;
 }
@@ -254,6 +272,11 @@ Err read_stbl(Source& s, Track& t, bool& inconsistent) {
     if (const Err e = backed_samples(s, t, a, c); e != Err::Ok) return e;
     t.count = u32(min_of<u64>(declared, min_of(a, c)));
     if (t.count != declared) inconsistent = true;
+    if (!t.fixed_size && t.count > kMaxListed) return Err::TooLarge;
+    if (const Err e = check_useless(s, t.stts, 8, false); e != Err::Ok) return e;
+    if (const Err e = check_useless(s, t.ctts, 8, false); e != Err::Ok) return e;
+    if (const Err e = check_useless(s, t.stss, 4, true); e != Err::Ok) return e;
+    if (const Err e = check_useless(s, t.stps, 4, true); e != Err::Ok) return e;
     if (t.sdtp) {  // sdtp tiene un byte por muestra; si no alcanza, se ignora
         Box d;
         if (find_box(s, t.stbl.body(), t.stbl.end(), cc("sdtp"), d) && d.len() >= 4 + u64(t.count)) t.sdtp = d.body() + 4;
@@ -288,11 +311,11 @@ Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent) {
         return Err::Corrupt;
     if (tkhd.len() < 84 || mdhd.len() < 24 || hdlr.len() < 12) return Err::Corrupt;
     if (!s.read(tkhd.body(), h, 24)) return Err::Read;
-    if (h[0] == 1 && tkhd.len() < 96) return Err::Corrupt;
+    if (h[0] > 1 || (h[0] == 1 && tkhd.len() < 96)) return Err::Corrupt;
     t.enabled = h[3] & 1;
     t.id = rd32(h + (h[0] ? 20 : 12));
     if (!s.read(mdhd.body(), h, 24)) return Err::Read;
-    if (h[0] == 1 && mdhd.len() < 36) return Err::Corrupt;
+    if (h[0] > 1 || (h[0] == 1 && mdhd.len() < 36)) return Err::Corrupt;
     t.timescale = rd32(h + (h[0] ? 20 : 12));
     if (!t.timescale) return Err::Corrupt;
     if (!s.read(hdlr.body(), h, 12)) return Err::Read;
@@ -340,6 +363,7 @@ bool BoxIter::next(Box& b) {
     // Menos de 8 bytes sobrantes, o un cero final, es el cierre normal en QuickTime.
     if (err_ != Err::Ok || end_ - pos_ < 8 || pos_ > end_) return false;
     u8 h[16];
+    if (!s_.spend(100)) { err_ = Err::TooLarge; return false; }
     if (!s_.read(pos_, h, 8)) { err_ = Err::Read; return false; }
     b.off = pos_;
     b.size = rd32(h);
@@ -376,6 +400,7 @@ const u8* TableWindow::load(u32 i) {
     have_ = 0;
     if (i >= t_.n) return nullptr;
     const u32 n = min_of(t_.n - i, kWindowBytes / w_);
+    s_->spend(200 + u64(n) * w_ / 64);
     if (buf_.size() < size_t(n) * w_) buf_.resize(size_t(n) * w_);
     if (!s_->read(t_.off + u64(i) * w_, buf_.data(), size_t(n) * w_)) return nullptr;
     first_ = i;
@@ -399,6 +424,7 @@ void Cursor::bind(Source& s, const Track& t) {
 
 bool Cursor::next(Run& r, u32 max) {
     if (err_ != Err::Ok || c_.i >= t_->count || !max) return false;
+    if (!s_->spend(1)) return fail(Err::TooLarge);
     const u8* p;
     r.new_chunk = !c_.left;
     if (!c_.left) {
@@ -520,7 +546,7 @@ KeyKind key_kind(Source& s, const Track& t, const Run& r) {
     if (end > s.size) return KeyKind::Unknown;
     for (int k = 0; k < 64 && end - pos > ln; k++) {
         u8 h[5] = {};
-        if (!s.read(pos, h, ln + 1)) return KeyKind::Unknown;
+        if (!s.spend(100) || !s.read(pos, h, ln + 1)) return KeyKind::Unknown;
         u32 n = 0;
         for (u32 i = 0; i < ln; i++) n = n << 8 | h[i];
         if (!n || n > end - pos - ln) return KeyKind::Unknown;
@@ -556,10 +582,7 @@ i64 Movie::end_ticks() const {
     return end;
 }
 
-Err open_movie(Source& s, Movie& m) {
-    m = Movie();
-    m.src = &s;
-    if (const Err e = scan_top(s, m); e != Err::Ok) return e;
+static Err read_index(Source& s, Movie& m) {
 
     BoxIter it(s, m.moov.body(), m.moov.end());
     Box b;
@@ -578,7 +601,7 @@ Err open_movie(Source& s, Movie& m) {
     u8 h[32];
     if (m.mvhd.len() < 100 || !m.mvhd.size) return Err::Corrupt;
     if (!s.read(m.mvhd.body(), h, 32)) return Err::Read;
-    if (h[0] == 1 && m.mvhd.len() < 112) return Err::Corrupt;
+    if (h[0] > 1 || (h[0] == 1 && m.mvhd.len() < 112)) return Err::Corrupt;
     m.timescale = rd32(h + (h[0] ? 20 : 12));
     m.duration = h[0] ? rd64(h + 24) : rd32(h + 16);
     if (!m.timescale) return Err::Corrupt;
@@ -595,6 +618,16 @@ Err open_movie(Source& s, Movie& m) {
             if (m.tracks[i].is_video() && (pass || (m.tracks[i].enabled && m.tracks[i].count > 1))) m.video = int(i);
     if (m.video < 0) return Err::NoVideo;
     return m.end_ticks() > 0 ? Err::Ok : Err::Corrupt;
+}
+
+Err open_movie(Source& s, Movie& m) {
+    m = Movie();
+    m.src = &s;
+    if (const Err e = scan_top(s, m); e != Err::Ok) return e;
+    s.cap(m.moov.size);
+    const Err e = read_index(s, m);
+    s.uncap();
+    return e;
 }
 
 }  // namespace lc

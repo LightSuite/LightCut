@@ -81,7 +81,7 @@ template <class F> static bool insist(F action) {
 ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_t n, const std::wstring& dest, Progress* progress) {
     ExportResult r;
     WriteResult w;
-    if ((r.err = measure(p, w)) != Err::Ok) return r;
+    if ((r.err = measure(p, w, progress)) != Err::Ok) return r;
     if ((r.err = check_destination(p, sources, n, dest, w.total)) != Err::Ok) return r;
 
     FileSink sink;

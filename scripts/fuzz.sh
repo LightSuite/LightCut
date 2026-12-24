@@ -9,7 +9,7 @@ SEEDS=(); for s in "$@"; do SEEDS+=("$(realpath "$s")"); done
 cp -r "$ROOT/src/core" "$ROOT/src/tests/fuzz.cpp" "$OUT/"; sed -i 's|\.\./core/|core/|' "$OUT/fuzz.cpp"
 cd "$OUT"
 for f in fuzz.cpp core/mp4_reader.cpp core/mp4_plan.cpp core/mp4_writer.cpp; do
-  g++ -std=c++17 -O1 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined -fno-sanitize-recover=all -c "$f" -o "$(basename "$f" .cpp).o" &
+  g++ -std=c++17 -O1 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -c "$f" -o "$(basename "$f" .cpp).o" &
 done
 wait
 g++ -fsanitize=address,undefined fuzz.o mp4_reader.o mp4_plan.o mp4_writer.o -o fuzz

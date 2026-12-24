@@ -35,11 +35,19 @@ bool FileSource::read(u64 off, void* dst, size_t n) {
     return true;
 }
 
+// Mientras se escribe, el temporal queda marcado para borrarse: si el proceso muere, Windows
+// lo elimina al cerrar. Donde el disco no lo admite, solo se pierde esa protección.
+bool FileSink::doom(bool on) {
+    FILE_DISPOSITION_INFO d = {on};
+    return SetFileInformationByHandle(h_, FileDispositionInfo, &d, sizeof d);
+}
+
 Err FileSink::create(const wchar_t* path, u64 expected) {
     path_ = path;
     h_ = CreateFileW(path, GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, nullptr);
     if (h_ == INVALID_HANDLE_VALUE) { error_ = GetLastError(); path_.clear(); return Err::CreateFail; }
+    doomed_ = doom(true);
     FILE_ALLOCATION_INFO a;
     a.AllocationSize.QuadPart = LONGLONG(expected);
     if (!SetFileInformationByHandle(h_, FileAllocationInfo, &a, sizeof a) && GetLastError() == ERROR_DISK_FULL) {
@@ -120,7 +128,7 @@ bool FileSink::finish() {
     if (ok) {
         FILE_END_OF_FILE_INFO e;
         e.EndOfFile.QuadPart = LONGLONG(written_);
-        ok = SetFileInformationByHandle(h_, FileEndOfFileInfo, &e, sizeof e) && FlushFileBuffers(h_);
+        ok = SetFileInformationByHandle(h_, FileEndOfFileInfo, &e, sizeof e) && FlushFileBuffers(h_) && (!doomed_ || doom(false));
         if (!ok) error_ = GetLastError();
     }
     if (!ok) { discard(); return false; }
@@ -137,8 +145,7 @@ void FileSink::discard() {
     failed_ = true;  // lo pendiente ya no se escribe
     ReleaseSRWLockExclusive(&lock_);
     stop_thread();
-    FILE_DISPOSITION_INFO d = {TRUE};
-    const bool gone = SetFileInformationByHandle(h_, FileDispositionInfo, &d, sizeof d);
+    const bool gone = doom(true);
     CloseHandle(h_);
     h_ = INVALID_HANDLE_VALUE;
     if (!gone) DeleteFileW(path_.c_str());

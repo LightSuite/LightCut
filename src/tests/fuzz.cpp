@@ -67,7 +67,7 @@ static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, 
     double at = 0;
     for (u32 i = 0, n = 1 + r.below(3); i < n; i++) {
         const double x = at + r.below(1000) / 1000.0 * end * 0.4, y = x + r.below(1000) / 1000.0 * end * 0.5 + 0.01;
-        segs.push_back({r.below(mv.size()), x, y});
+        segs.push_back({r.below(mv.size()), r.below(200) ? x : -1e12, r.below(100) ? y : 1e12});
         at = y;
     }
     Plan p;

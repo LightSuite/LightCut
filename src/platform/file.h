@@ -30,6 +30,8 @@ struct FileSink final : Sink {
     bool commit(size_t n) override;
     bool finish();   // espera, fija el tamaño exacto y cierra
     void discard();  // detiene y borra
+    bool doom(bool on);
+    bool doomed_ = false;
     DWORD error() const { return error_; }
 private:
     static constexpr u32 kBlocks = 4;

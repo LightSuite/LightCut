@@ -647,6 +647,8 @@ void MainWindow::start_export(const std::wstring& dest) {
     KillTimer(h_, kTimer);
     done_text_.clear();
     done_path_.clear();
+    drag_ = Drag::None;  // desde aquí el video es del hilo que exporta
+    ReleaseCapture();
     job_.reset(new Job);
     job_->notify = h_;
     job_->plan = plan_;
@@ -1338,6 +1340,7 @@ void MainWindow::paint_join(float w, float) {
         const float in = r.checked ? 20.0f : 0.0f;
         cv_.text(r.value, {r.r.x + 48 + in, r.r.y + 27, r.r.w - 190 - in, 17}, Font::Small, r.checked ? pal_.bad : pal_.muted);
     }
+    if (const Widget* t = find(kTxtMore)) cv_.text(t->label, t->r, Font::Small, pal_.muted);
     paint_notes(notes_rect_);
     if (job_) {
         const Rect bar = {kMargin, data_.y + 25, w - 2 * kMargin - 130, 8};
