@@ -1,0 +1,867 @@
+#include "mp4_plan.h"
+
+namespace lc {
+
+namespace {
+
+struct Frame {
+    u32 idx;
+    i64 pts;
+    u32 dur;
+    bool key;
+};
+
+constexpr size_t kMaxWindow = 1u << 20;
+
+size_t mark_for(const Track& t, i64 dts) {
+    size_t lo = 0, hi = t.marks.size();
+    while (hi - lo > 1) {
+        const size_t mid = lo + (hi - lo) / 2;
+        (t.marks[mid].dts <= dts ? lo : hi) = mid;
+    }
+    return lo;
+}
+
+// Fotogramas alrededor de t, en orden de decodificación. Garantiza incluir todos los
+// que puedan verse en t o justo después, y algo más para buscar un borde limpio.
+struct Window {
+    std::vector<Frame> f;
+    bool to_end = false;   // llega al final de la pista
+    i64 safe = 0;          // ninguna muestra posterior tiene pts menor que esto
+
+    Err load(const Movie& m, i64 t) {
+        const Track& v = m.v();
+        size_t k = mark_for(v, clamp_time(t - v.max_cts));
+        if (k) k--;
+        Cursor c(*m.src, v);
+        c.set(v.marks[k]);
+        f.clear();
+        Run r;
+        u32 extra = 0;
+        while (c.next(r, 1)) {
+            if (r.dts + v.min_cts > t && ++extra > 96) { safe = r.dts + v.min_cts; break; }
+            if (f.size() >= kMaxWindow) return Err::TooLarge;
+            f.push_back({r.index, r.pts(), r.dur, r.key != 0});
+        }
+        if (c.err() != Err::Ok) return c.err();
+        to_end = extra <= 96;
+        if (to_end) safe = kTimeMax;
+        return f.empty() ? Err::Corrupt : Err::Ok;
+    }
+    // pts mayor que no supere t; si todos lo superan, el primero.
+    i64 at(i64 t) const {
+        i64 best = -kTimeMax, low = kTimeMax;
+        for (const Frame& x : f) {
+            if (x.pts <= t && x.pts > best) best = x.pts;
+            low = min_of(low, x.pts);
+        }
+        return best == -kTimeMax ? low : best;
+    }
+    // Primer pts >= t, o el final del último fotograma.
+    i64 after(i64 t) const {
+        i64 best = kTimeMax, end = -kTimeMax;
+        for (const Frame& x : f) {
+            if (x.pts >= t) best = min_of(best, x.pts);
+            end = max_of(end, x.pts + x.dur);
+        }
+        return best == kTimeMax ? end : best;
+    }
+};
+
+struct KeyHit {
+    u32 idx = 0;
+    i64 pts = 0, dts = 0;
+    KeyKind kind = KeyKind::Clean;
+};
+
+// Último fotograma clave con pts <= t. Con joinable, solo los que admiten empalme.
+Err find_key(const Movie& m, i64 t, bool joinable, KeyHit& hit, bool& found) {
+    const Track& v = m.v();
+    found = false;
+    Cursor c(*m.src, v);
+    std::vector<Run> keys;
+    for (size_t k = mark_for(v, clamp_time(t - v.min_cts)) + 1; k-- > 0 && !found;) {
+        c.set(v.marks[k]);
+        const u32 stop = k + 1 < v.marks.size() ? v.marks[k + 1].i : v.count;
+        keys.clear();
+        Run r;
+        while (c.state().i < stop && c.next(r)) {
+            if (!r.key) continue;
+            if (r.count > 1 && r.dur) {  // tramo de fotogramas iguales, todos clave
+                const i64 j = t < r.pts() ? 0 : min_of<i64>((t - r.pts()) / r.dur, r.count - 1);
+                r.index += u32(j);
+                r.dts += j * r.dur;
+                r.off += u64(j) * r.size;
+            }
+            if (r.pts() <= t) keys.push_back(r);
+        }
+        if (c.err() != Err::Ok) return c.err();
+        while (!keys.empty() && !found) {
+            const Run& r2 = keys.back();
+            const KeyKind kind = key_kind(*m.src, v, r2);
+            if (!joinable || kind == KeyKind::Clean || kind == KeyKind::HevcCra) {
+                hit = {r2.index, r2.pts(), r2.dts, kind};
+                found = true;
+            }
+            keys.pop_back();
+        }
+    }
+    return Err::Ok;
+}
+
+Err first_key(const Movie& m, bool joinable, KeyHit& hit) {
+    Cursor c(*m.src, m.v());
+    Run r;
+    while (c.next(r)) {
+        if (!r.key) continue;
+        const KeyKind kind = key_kind(*m.src, m.v(), r);
+        if (joinable && kind != KeyKind::Clean && kind != KeyKind::HevcCra) continue;
+        hit = {r.index, r.pts(), r.dts, kind};
+        return Err::Ok;
+    }
+    return c.err() != Err::Ok ? c.err() : joinable ? Err::NoCleanJoin : Err::Corrupt;
+}
+
+// Bloque: tramo continuo de video de un origen. Tiempos en ticks de su video.
+struct Block {
+    u32 src = 0, seg = 0;
+    i64 toff = 0;             // tiempo de película = tiempo de pista + toff
+    u32 key = 0, a = 0, e = 0;  // clave, primera muestra tras las descartadas, fin
+    i64 dts_key = 0, dts_a = 0;
+    KeyKind kind = KeyKind::Clean;
+    i64 B = 0, V = 0, E = 0, M = 0;  // inicio de datos, inicio y fin visibles, fin de datos
+    // en ticks de salida
+    i64 OB = 0, OV = 0, OE = 0, OM = 0;
+};
+
+struct Builder {
+    Plan& p;
+    const std::vector<Movie*>& mv;
+    std::vector<Block> blocks;
+    std::vector<std::vector<int>> map;  // map[película][pista de la 0] = pista o -1
+
+    u32 vts(u32 src) const { return mv[src]->v().timescale; }
+
+    Err add_segment(const Segment& s, u32 seg, bool last_segment);
+    Err video_track();
+    Err other_track(u32 tmpl);
+    void edits(OutTrack& t, i64 org, u32 ts);
+    Err cra_patches(const Block& b);
+};
+
+bool bad(double x) { return !(x == x) || x > 1e12 || x < -1e12; }
+
+Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
+    const Movie& m = *mv[s.src];
+    const Track& v = m.v();
+    SegInfo info;
+    info.want_in = s.in;
+    info.want_out = s.out;
+    if (bad(s.in) || bad(s.out)) return Err::EmptyRange;
+    const i64 lo = m.begin_ticks(), hi = m.end_ticks();
+    const i64 T0 = max_of(lo, clamp_time(i64(s.in * v.timescale + (s.in < 0 ? -0.5 : 0.5))));
+    const i64 T1 = min_of(hi, clamp_time(i64(s.out * v.timescale + 0.5)));
+    if (T1 <= T0) return Err::EmptyRange;
+
+    const size_t first_block = blocks.size();
+    for (const Edit& ed : v.edits) {
+        if (ed.media < 0) continue;
+        const i64 es = rescale(ed.start, v.timescale, m.timescale);
+        const i64 ee = min_of(hi, clamp_time(es + rescale(ed.dur, v.timescale, m.timescale)));
+        if (T1 <= es || T0 >= ee) continue;
+        const bool user_start = T0 >= es, user_end = T1 < ee;
+        Block b;
+        b.src = s.src;
+        b.seg = seg;
+        b.toff = es - ed.media;
+        const i64 ms = max_of(T0, es) - b.toff, me = min_of(T1, ee) - b.toff;
+        const bool joined = !blocks.empty();
+        // Los empalmes van siempre en un fotograma clave y sin nada oculto: así basta una
+        // sola edición. Con varias, los reproductores desplazan video y audio (ver SPEC.md).
+        const bool exact = p.opt.exact && !joined;
+
+        KeyHit k;
+        bool found = false;
+        if (const Err e = find_key(m, ms, joined, k, found); e != Err::Ok) return e;
+        if (!found)
+            if (const Err e = first_key(m, joined, k); e != Err::Ok) return e;
+        if (k.pts >= me) return joined && !found ? Err::NoCleanJoin : Err::EmptyRange;
+        b.key = k.idx;
+        b.dts_key = k.dts;
+        b.kind = k.kind;
+        b.B = k.pts;
+
+        Window w;
+        if (const Err e = w.load(m, ms); e != Err::Ok) return e;
+        i64 half = 0;
+        for (const Frame& x : w.f) half = max_of<i64>(half, x.dur);
+        half /= 2;
+        if (exact || !user_start) b.V = max_of(b.B, w.at(ms));
+        else b.V = b.B + half < ed.media ? ed.media : b.B;  // no revelar lo que ya estaba oculto
+
+        // Final: último fotograma pedido y lo que haga falta para decodificarlo.
+        if (const Err e = w.load(m, me); e != Err::Ok) return e;
+        i64 top = -kTimeMax;
+        for (const Frame& x : w.f)
+            if (x.pts < me && x.idx >= b.key) b.e = x.idx + 1;
+        if (b.e <= b.key) b.e = b.key + 1;
+        b.E = w.after(me);
+        if (!user_end) {  // respetar el final de la edición original salvo redondeos
+            const i64 limit = clamp_time(ed.media + rescale(ed.dur, v.timescale, m.timescale));
+            u32 d = 0;
+            for (const Frame& x : w.f) if (x.pts < me) d = max_of(d, x.dur);
+            if (limit + d / 2 < b.E) b.E = limit;
+        }
+        const auto max_pts = [&](u32 e) {
+            i64 r = -kTimeMax;
+            for (const Frame& x : w.f) if (x.idx >= b.key && x.idx < e) r = max_of(r, x.pts);
+            return r;
+        };
+        top = max_pts(b.e);
+        if (!last_segment && user_end) {
+            // Avanzar hasta el primer punto donde no queda ningún fotograma a medio mostrar.
+            const u32 end_idx = min_of(w.f.back().idx + 1, b.e + 256);
+            for (u32 e = b.e; e <= end_idx; e++) {
+                const i64 mp = max_pts(e);
+                i64 rest = w.safe;
+                for (const Frame& x : w.f) if (x.idx >= e) rest = min_of(rest, x.pts);
+                if (mp < rest) {
+                    b.e = e;
+                    top = mp;
+                    const i64 clean = w.after(mp + 1);
+                    if (clean > b.E) p.warnings |= kWarnEndMoved;
+                    b.E = max_of(b.E, clean);
+                    break;
+                }
+            }
+        }
+        b.M = top < b.E ? b.E : w.after(top + 1);
+        b.M = max_of(b.M, b.E);
+        if (b.E <= b.V) return Err::EmptyRange;
+
+        // Fotogramas adelantados de un GOP abierto: van justo tras la clave y se ven
+        // antes que ella. En HEVC se pueden quitar; en un empalme hay que quitarlos.
+        b.a = b.key + 1;
+        b.dts_a = b.dts_key;
+        if (b.a < b.e) {
+            Cursor c(*m.src, v);
+            Run r;
+            if (!c.seek(b.a)) return c.err();
+            while (c.next(r, 1)) {
+                b.dts_a = r.dts;
+                if (r.pts() >= b.B || !(joined || v.codec.hevc || v.codec.avc) || b.a >= b.e) break;
+                b.a++;
+            }
+            if (c.err() != Err::Ok) return c.err();
+        }
+
+        if (joined) {
+            const Block& q = blocks.back();
+            if (user_start && q.src == b.src && q.toff == b.toff && q.V < b.V && b.B < q.M) return Err::NoKeyInGap;
+        }
+        blocks.push_back(b);
+    }
+    if (blocks.size() == first_block) return Err::EmptyRange;
+
+    const Block &f = blocks[first_block], &l = blocks.back();
+    info.real_in = m.seconds(f.V + f.toff);
+    info.key_in = m.seconds(f.B + f.toff);
+    info.real_out = m.seconds(l.E + l.toff);
+    i64 want = FrameNav::frame_at(m, T0);
+    if (f.V + f.toff != want) p.warnings |= kWarnStartMoved;
+    for (size_t i = first_block; i < blocks.size(); i++)
+        if (blocks[i].V > blocks[i].B) p.warnings |= kWarnHidden;
+    p.segs.push_back(info);
+    return Err::Ok;
+}
+
+Err bytes_between(const Movie& m, const Track& t, u32 a, u32 b, u64& out) {
+    Cursor c(*m.src, t);
+    if (!c.seek(a)) return c.err();
+    const u64 at = c.state().bytes;
+    if (t.data_missing) {
+        Run r;
+        while (c.state().i < b && c.next(r, b - c.state().i))
+            if (r.off > m.src->size || u64(r.size) * r.count > m.src->size - r.off) return Err::DataMissing;
+        if (c.err() != Err::Ok) return c.err();
+    } else if (!c.seek(b)) {
+        return c.err();
+    }
+    out += c.state().bytes - at;
+    return Err::Ok;
+}
+
+i64 out_last(const Piece& q, u32 ots, u32 sts) { return q.out_dts + rescale(q.dts_last - q.dts_a, ots, sts); }
+
+Err close_piece(OutTrack& t, i64 next_dts, u32 ots, u32 sts) {
+    Piece& q = t.pieces.back();
+    const i64 d = next_dts - out_last(q, ots, sts);
+    if (d < 0 || d > 0xFFFFFFFFll) return Err::TooLarge;
+    q.last_dur = u32(d);
+    return Err::Ok;
+}
+
+Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
+    t.samples = t.bytes = 0;
+    for (const Piece& q : t.pieces) {
+        const Track& s = mv[q.src]->tracks[q.track];
+        if (const Err e = bytes_between(*mv[q.src], s, q.a, q.b, t.bytes); e != Err::Ok) return e;
+        t.samples += q.b - q.a;
+        if (s.ctts.n || q.cts_add) t.ctts = true;
+        if (rescale(s.min_cts, ots, s.timescale) + q.cts_add < 0) t.ctts_v1 = true;
+    }
+    if (t.samples > 0xFFFFFFFFull || t.bytes > u64(kTimeMax)) return Err::TooLarge;
+    const Piece& q = t.pieces.back();
+    t.media_dur = out_last(q, ots, mv[q.src]->tracks[q.track].timescale) + q.last_dur;
+    return Err::Ok;
+}
+
+Err Builder::cra_patches(const Block& b) {
+    const Movie& m = *mv[b.src];
+    Run r;
+    if (!sample_at(*m.src, m.v(), b.key, r)) return Err::Corrupt;
+    const u32 ln = m.v().codec.nal_len;
+    u64 pos = r.off;
+    const u64 end = r.off + r.size;
+    for (u32 k = 0; end - pos > ln; k++) {
+        u8 h[5] = {};
+        if (k > 4096) return Err::NoCleanJoin;
+        if (!m.src->read(pos, h, ln + 1)) return Err::Read;
+        u32 n = 0;
+        for (u32 i = 0; i < ln; i++) n = n << 8 | h[i];
+        if (!n || n > end - pos - ln) return Err::NoCleanJoin;
+        // CRA -> BLA_N_LP: el cambio que el propio estándar prevé para empalmar.
+        if ((h[ln] >> 1 & 63) == 21) p.patches.push_back({b.src, pos + ln, u8((h[ln] & 0x81) | 18 << 1)});
+        pos += ln + n;
+    }
+    return Err::Ok;
+}
+
+Err Builder::video_track() {
+    OutTrack t;
+    t.tmpl = u32(mv[0]->video);
+    const u32 ots = vts(0);
+    i64 org = 0, base = 0;
+    for (size_t i = 0; i < blocks.size(); i++) {
+        const Block& b = blocks[i];
+        const Movie& m = *mv[b.src];
+        const u32 sts = vts(b.src);
+        i64 natural = org - base + b.OB - rescale(b.B - b.dts_key, ots, sts);
+        if (!i) {
+            org = -natural;
+            natural = 0;
+            if (org < 0) { base = -org; org = 0; }  // desfase negativo de QuickTime
+        }
+        // Cada bloque aporta la clave y, tras lo descartado, el resto.
+        const u32 from[2] = {b.key, b.a}, to[2] = {b.a > b.key + 1 ? b.key + 1 : b.e, b.a > b.key + 1 ? b.e : b.a};
+        for (int half = 0; half < 2; half++) {
+            if (from[half] >= to[half]) continue;
+            Piece q;
+            q.src = b.src;
+            q.track = u32(m.video);
+            q.a = from[half];
+            q.b = to[half];
+            q.block = u32(i);
+            Run ra, rb;
+            if (!sample_at(*m.src, m.v(), q.a, ra) || !sample_at(*m.src, m.v(), q.b - 1, rb)) return Err::Corrupt;
+            q.dts_a = ra.dts;
+            q.dts_last = rb.dts;
+            const i64 want = natural + rescale(ra.dts - b.dts_key, ots, sts);
+            q.out_dts = want;
+            q.cts_add = base;
+            if (!t.pieces.empty()) {
+                const Piece& prev = t.pieces.back();
+                const i64 least = out_last(prev, ots, vts(prev.src)) + 1;
+                if (q.out_dts < least) { q.out_dts = least; q.cts_add += want - least; }
+                if (const Err e = close_piece(t, q.out_dts, ots, vts(prev.src)); e != Err::Ok) return e;
+            }
+            q.last_dur = u32(min_of<i64>(rescale(rb.dur, ots, sts), 0xFFFFFFFFll));
+            t.pieces.push_back(q);
+        }
+        if (i && b.kind == KeyKind::HevcCra)
+            if (const Err e = cra_patches(b); e != Err::Ok) return e;
+    }
+    if (const Err e = finish_track(mv, t, ots); e != Err::Ok) return e;
+    edits(t, org, ots);
+    p.tracks.push_back(static_cast<OutTrack&&>(t));
+    return Err::Ok;
+}
+
+// Primera muestra que cubre t (o la primera posterior); count si no hay.
+Err sample_covering(const Movie& m, const Track& t, i64 at, u32& idx) {
+    Cursor c(*m.src, t);
+    c.seek_dts(at);
+    Run r;
+    idx = t.count;
+    while (c.next(r)) {
+        if (r.dts + i64(r.count) * r.dur <= at) continue;
+        idx = r.index + (at > r.dts && r.dur ? u32((at - r.dts) / r.dur) : 0);
+        return Err::Ok;
+    }
+    return c.err();
+}
+
+// Primera muestra con dts >= t.
+Err sample_from(const Movie& m, const Track& t, i64 at, u32& idx) {
+    Cursor c(*m.src, t);
+    c.seek_dts(at - 1);
+    Run r;
+    idx = t.count;
+    while (c.next(r)) {
+        if (r.dts >= at) { idx = r.index; return Err::Ok; }
+        if (r.dur && r.dts + i64(r.count) * r.dur >= at) {
+            idx = r.index + u32((at - r.dts + r.dur - 1) / r.dur);
+            if (idx < r.index + r.count) return Err::Ok;
+            idx = t.count;
+        }
+    }
+    return c.err();
+}
+
+Err sync_before(const Movie& m, const Track& t, u32& idx) {
+    if (t.all_sync()) return Err::Ok;
+    Cursor c(*m.src, t);
+    size_t k = 0;
+    while (k + 1 < t.marks.size() && t.marks[k + 1].i <= idx) k++;
+    for (k++; k-- > 0;) {
+        c.set(t.marks[k]);
+        Run r;
+        u32 best = 0;
+        bool found = false;
+        const u32 stop = k + 1 < t.marks.size() ? min_of(t.marks[k + 1].i, idx + 1) : idx + 1;
+        while (c.state().i < stop && c.next(r))
+            if (r.key && r.index <= idx) { best = r.index; found = true; }
+        if (c.err() != Err::Ok) return c.err();
+        if (found) { idx = best; return Err::Ok; }
+    }
+    idx = 0;
+    return Err::Ok;
+}
+
+// Muestras previas que el decodificador necesita para arrancar sin defectos.
+u32 preroll(const Track& t, u32 dur) {
+    if (!t.is_audio() || t.codec.pcm) return 0;
+    switch (t.codec.fourcc) {
+    case cc("Opus"): return dur ? u32(min_of<u64>((u64(t.timescale) * 80 / 1000 + dur - 1) / dur, 64)) : 4;
+    case cc("mp4a"): case cc("ac-3"): case cc("ec-3"): case cc(".mp3"): return 1;
+    default: return 0;
+    }
+}
+
+Err Builder::other_track(u32 tmpl) {
+    const Track& t0 = mv[0]->tracks[tmpl];
+    const u32 ots = t0.timescale, vo = vts(0);
+    const bool many = blocks.size() > 1;
+    if (many && (t0.handler == cc("tmcd") || (t0.is_video() && !t0.all_sync()))) {
+        p.warnings |= kWarnTrackDropped;
+        p.dropped.push_back(t0.handler);
+        return Err::Ok;
+    }
+    OutTrack t;
+    t.tmpl = tmpl;
+    i64 org = 0, end = 0;
+    for (size_t i = 0; i < blocks.size(); i++) {
+        const Block& b = blocks[i];
+        const int ti = map[b.src][tmpl];
+        if (ti < 0) continue;
+        const Movie& m = *mv[b.src];
+        const Track& s = m.tracks[size_t(ti)];
+        const u32 sv = vts(b.src);
+
+        // Edición de esta pista que más se superpone con el bloque.
+        const i64 T0 = b.B + b.toff, T1 = b.M + b.toff;
+        const Edit* ed = nullptr;
+        i64 best = 0, total = 0, est = 0;
+        for (const Edit& x : s.edits) {
+            if (x.media < 0) continue;
+            const i64 xs = rescale(x.start, sv, m.timescale);
+            const i64 xe = clamp_time(xs + rescale(x.dur, sv, m.timescale));
+            const i64 over = min_of(T1, xe) - max_of(T0, xs);
+            if (over <= 0) continue;
+            total += over;
+            if (over > best) { best = over; ed = &x; est = xs; }
+        }
+        if (!ed) continue;
+        if (total - best > i64(sv) / 20) p.warnings |= kWarnEdits;
+
+        const i64 mb = ed->media + rescale(T0 - est, s.timescale, sv);
+        const i64 me = ed->media + rescale(T1 - est, s.timescale, sv);
+        const i64 elim = clamp_time(ed->media + rescale(ed->dur, s.timescale, m.timescale));
+        const i64 lo = max_of(mb, ed->media), hi = min_of(me, elim);
+        if (lo >= hi) continue;
+        u32 a, e;
+        if (const Err x = sample_covering(m, s, clamp_time(lo - max_of(0, s.max_cts)), a); x != Err::Ok) return x;
+        if (const Err x = sample_from(m, s, clamp_time(hi - min_of(0, s.min_cts)), e); x != Err::Ok) return x;
+        if (a >= e) continue;
+        if (const Err x = sync_before(m, s, a); x != Err::Ok) return x;
+        Run ra, rb;
+        if (!sample_at(*m.src, s, a, ra)) return Err::Corrupt;
+
+        const i64 at = rescale(b.OB, ots, vo);  // inicio del bloque respecto del primero
+        if (t.pieces.empty()) {
+            const u32 pre = min_of(a, preroll(s, ra.dur));
+            if (pre && !sample_at(*m.src, s, a -= pre, ra)) return Err::Corrupt;
+            org = rescale(mb - ra.dts, ots, s.timescale) - at;
+        }
+        i64 want = org + at + rescale(ra.dts - mb, ots, s.timescale);
+        if (!t.pieces.empty()) {
+            if (!t0.is_audio()) want = max_of(want, org + at);
+            // Recortar el final anterior para que este empiece a tiempo.
+            for (u32 guard = 0; !t.pieces.empty(); guard++) {
+                if (guard > 20000) return Err::TooLarge;
+                Piece& q = t.pieces.back();
+                const Track& qs = mv[q.src]->tracks[q.track];
+                Run rl;
+                if (!sample_at(*mv[q.src]->src, qs, q.b - 1, rl)) return Err::Corrupt;
+                q.dts_last = rl.dts;
+                const i64 room = want - out_last(q, ots, qs.timescale);
+                const i64 need = t0.is_audio() ? max_of<i64>(1, rescale(rl.dur, ots, qs.timescale) / 2) : 1;
+                if (room >= need) break;
+                if (--q.b == q.a) t.pieces.pop_back();
+            }
+            if (t.pieces.empty()) org -= want, want = 0;
+            else if (const Err x = close_piece(t, want, ots, mv[t.pieces.back().src]->tracks[t.pieces.back().track].timescale); x != Err::Ok) return x;
+        }
+        if (!sample_at(*m.src, s, e - 1, rb)) return Err::Corrupt;
+        Piece q;
+        q.src = b.src;
+        q.track = u32(ti);
+        q.a = a;
+        q.b = e;
+        q.block = u32(i);
+        q.out_dts = want;
+        q.dts_a = ra.dts;
+        q.dts_last = rb.dts;
+        q.last_dur = u32(min_of<i64>(rescale(rb.dur, ots, s.timescale), 0xFFFFFFFFll));
+        end = org + rescale(b.OM, ots, vo);
+        if (!t0.is_audio()) q.last_dur = u32(max_of<i64>(1, min_of<i64>(q.last_dur, end - out_last(q, ots, s.timescale))));
+        t.pieces.push_back(q);
+    }
+    if (t.pieces.empty()) return Err::Ok;
+    if (const Err e = finish_track(mv, t, ots); e != Err::Ok) return e;
+    edits(t, org, ots);
+    p.tracks.push_back(static_cast<OutTrack&&>(t));
+    return Err::Ok;
+}
+
+void Builder::edits(OutTrack& t, i64 org, u32 ts) {
+    const u32 vo = vts(0);
+    const auto to_movie = [&](i64 v) { return rescale_floor(v, p.mts, vo); };
+    i64 shown = 0;
+    for (size_t i = 0; i < blocks.size();) {
+        size_t j = i;
+        i64 len = blocks[i].OE - blocks[i].OV;
+        // Bloques contiguos sin nada oculto entre medio forman una sola edición.
+        while (j + 1 < blocks.size() && blocks[j].OE == blocks[j].OM && blocks[j + 1].OV == blocks[j + 1].OB) {
+            j++;
+            len += blocks[j].OE - blocks[j].OV;
+        }
+        i64 dur = to_movie(shown + len) - to_movie(shown);
+        i64 media = org + rescale(blocks[i].OV, ts, vo);
+        const bool last = j + 1 == blocks.size();
+        shown += len;
+        i = j + 1;
+        if (media < 0) {
+            const i64 gap = min_of(dur, rescale(-media, p.mts, ts));
+            if (gap > 0) t.edits.push_back({gap, -1});
+            dur -= gap;
+            media = 0;
+        }
+        if (dur <= 0) continue;
+        // Con ctts la presentación termina después de media_dur; ahí ya está bien acotada.
+        const i64 left = t.ctts ? kTimeMax : t.media_dur - media;
+        if (left <= 0) {
+            if (!last) t.edits.push_back({dur, -1});
+            continue;
+        }
+        if (last) dur = min_of(dur, max_of<i64>(1, rescale(left, p.mts, ts)));
+        t.edits.push_back({dur, media});
+    }
+    t.movie_dur = 0;
+    for (const OutEdit& e : t.edits) t.movie_dur += e.dur;
+}
+
+// --- compatibilidad para unir ---
+
+u64 entry_children(Source& s, const Track& t, Box& entry) {
+    Box stsd;
+    if (!find_box(s, t.stbl.body(), t.stbl.end(), cc("stsd"), stsd) || stsd.len() < 8) return 0;
+    BoxIter it(s, stsd.body() + 8, stsd.end());
+    if (!it.next(entry)) return 0;
+    u32 skip = 78;
+    if (t.is_audio()) {
+        u8 v[2] = {};
+        if (entry.len() < 28 || !s.read(entry.body() + 8, v, 2)) return 0;
+        skip = v[1] == 2 ? 64 : v[1] == 1 ? 44 : 28;
+    }
+    return entry.len() >= skip ? entry.body() + skip : 0;
+}
+
+bool same_bytes(Source& a, u64 ao, Source& b, u64 bo, u64 n) {
+    u8 x[512], y[512];
+    while (n) {
+        const size_t k = size_t(min_of<u64>(n, sizeof x));
+        if (!a.read(ao, x, k) || !b.read(bo, y, k) || memcmp(x, y, k)) return false;
+        ao += k; bo += k; n -= k;
+    }
+    return true;
+}
+
+// Configuración del decodificador dentro de esds (etiqueta 5); los campos de tasa varían.
+bool esds_config(Source& s, const Box& b, u8* out, u32& n) {
+    u8 d[256];
+    const u32 len = u32(min_of<u64>(b.len(), sizeof d));
+    if (len < 4 || !s.read(b.body(), d, len)) return false;
+    u32 i = 4;
+    while (i + 2 <= len) {
+        const u8 tag = d[i++];
+        u32 size = 0;
+        for (int k = 0; k < 4 && i < len; k++) {
+            const u8 c = d[i++];
+            size = size << 7 | (c & 127);
+            if (!(c & 128)) break;
+        }
+        if (tag == 3) {
+            if (i + 3 > len) return false;
+            const u8 f = d[i + 2];
+            i += 3;
+            if (f & 0x80) i += 2;
+            if (f & 0x40) { if (i >= len) return false; i += 1u + d[i]; }
+            if (f & 0x20) i += 2;
+        } else if (tag == 4) {
+            i += 13;
+        } else if (tag == 5) {
+            n = min_of<u32>(size, 64);
+            if (i + n > len) return false;
+            memcpy(out, d + i, n);
+            return true;
+        } else {
+            i += size;
+        }
+    }
+    return false;
+}
+
+bool find_config(Source& s, const Box& entry, u64 from, u32 type, Box& out) {
+    if (find_box(s, from, entry.end(), type, out)) return true;
+    Box wave;
+    return find_box(s, from, entry.end(), cc("wave"), wave) && find_box(s, wave.body(), wave.end(), type, out);
+}
+
+bool same_config(Source& a, const Track& ta, Source& b, const Track& tb) {
+    Box ea, eb;
+    const u64 fa = entry_children(a, ta, ea), fb = entry_children(b, tb, eb);
+    if (!fa || !fb) return false;
+    static const u32 kinds[] = {cc("avcC"), cc("hvcC"), cc("av1C"), cc("vpcC"), cc("dvcC"), cc("dvvC"), cc("colr"),
+                                cc("dOps"), cc("dac3"), cc("dec3"), cc("alac"), cc("dfLa"), cc("pcmC"), cc("esds")};
+    for (const u32 k : kinds) {
+        Box x, y;
+        const bool hx = find_config(a, ea, fa, k, x), hy = find_config(b, eb, fb, k, y);
+        if (hx != hy) return false;
+        if (!hx) continue;
+        if (k == cc("esds")) {
+            u8 cx[64], cy[64];
+            u32 nx = 0, ny = 0;
+            const bool ox = esds_config(a, x, cx, nx), oy = esds_config(b, y, cy, ny);
+            if (ox != oy || nx != ny || memcmp(cx, cy, nx)) return false;
+        } else if (x.len() != y.len() || !same_bytes(a, x.body(), b, y.body(), x.len())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Err match_tracks(const std::vector<Movie*>& mv, std::vector<std::vector<int>>& map, Plan& p) {
+    const Movie& a = *mv[0];
+    map.assign(mv.size(), std::vector<int>(a.tracks.size(), -1));
+    for (size_t i = 0; i < a.tracks.size(); i++) map[0][i] = int(i);
+    for (size_t f = 1; f < mv.size(); f++) {
+        const Movie& b = *mv[f];
+        const auto differ = [&](JoinDiff::What w, u32 a0, u32 a1, u32 b0, u32 b1) {
+            p.diff = {w, u32(f), a0, a1, b0, b1};
+            return Err::JoinMismatch;
+        };
+        const Codec &x = a.v().codec, &y = b.v().codec;
+        if (x.fourcc != y.fourcc) return differ(JoinDiff::VideoCodec, x.fourcc, 0, y.fourcc, 0);
+        if (x.width != y.width || x.height != y.height) return differ(JoinDiff::Size, x.width, x.height, y.width, y.height);
+        if (!same_config(*a.src, a.v(), *b.src, b.v())) return differ(JoinDiff::VideoConfig, x.fourcc, 0, y.fourcc, 0);
+        map[f][size_t(a.video)] = b.video;
+
+        std::vector<bool> used(b.tracks.size(), false);
+        used[size_t(b.video)] = true;
+        u32 na = 0, nb = 0;
+        for (const Track& t : a.tracks) na += t.is_audio();
+        for (const Track& t : b.tracks) nb += t.is_audio();
+        if (na != nb) return differ(JoinDiff::AudioCount, na, 0, nb, 0);
+        for (size_t i = 0; i < a.tracks.size(); i++) {
+            if (int(i) == a.video) continue;
+            const Track& t = a.tracks[i];
+            for (size_t j = 0; j < b.tracks.size(); j++) {
+                const Track& u = b.tracks[j];
+                if (used[j] || u.handler != t.handler) continue;
+                if (t.is_audio()) {
+                    const Codec &c = t.codec, &d = u.codec;
+                    if (c.fourcc != d.fourcc) return differ(JoinDiff::AudioCodec, c.fourcc, 0, d.fourcc, 0);
+                    if (c.channels != d.channels || c.rate != d.rate || c.bits != d.bits)
+                        return differ(JoinDiff::AudioFormat, c.rate, c.channels, d.rate, d.channels);
+                    if (!same_config(*a.src, t, *b.src, u)) return differ(JoinDiff::AudioConfig, c.fourcc, 0, d.fourcc, 0);
+                } else if (t.codec.fourcc != u.codec.fourcc) {
+                    continue;
+                }
+                map[f][i] = int(j);
+                used[j] = true;
+                break;
+            }
+            if (map[f][i] < 0) { p.warnings |= kWarnTrackDropped; p.dropped.push_back(t.handler); }
+        }
+        for (size_t j = 0; j < b.tracks.size(); j++)
+            if (!used[j]) { p.warnings |= kWarnTrackDropped; p.dropped.push_back(b.tracks[j].handler); }
+        p.warnings |= kWarnJoinMeta;
+    }
+    return Err::Ok;
+}
+
+bool keep_when_stripping(u32 handler) {
+    return handler == cc("vide") || handler == cc("soun") || handler == cc("sbtl") || handler == cc("subt") ||
+           handler == cc("text") || handler == cc("clcp");
+}
+
+// Edición de video que contiene t (o la más cercana), en ticks.
+struct VideoMap {
+    i64 toff = 0, lo = 0, hi = 0;
+};
+VideoMap map_video(const Movie& m, i64 t) {
+    const Track& v = m.v();
+    VideoMap best;
+    i64 dist = kTimeMax * 2;
+    for (const Edit& e : v.edits) {
+        if (e.media < 0) continue;
+        const i64 es = rescale(e.start, v.timescale, m.timescale);
+        const i64 ee = min_of(m.end_ticks(), clamp_time(es + rescale(e.dur, v.timescale, m.timescale)));
+        const i64 d = t < es ? es - t : t >= ee ? t - ee + 1 : 0;
+        if (d < dist) { dist = d; best = {es - e.media, es, ee}; }
+    }
+    return best;
+}
+
+}  // namespace
+
+Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p) {
+    p = Plan();
+    p.movies = movies;
+    p.opt = opt;
+    if (movies.empty() || segs.empty()) return Err::EmptyRange;
+    for (const Segment& s : segs)
+        if (s.src >= movies.size()) return Err::Internal;
+
+    Builder b{p, movies, {}, {}};
+    if (const Err e = match_tracks(movies, b.map, p); e != Err::Ok) return e;
+    for (size_t i = 0; i < segs.size(); i++)
+        if (const Err e = b.add_segment(segs[i], u32(i), i + 1 == segs.size()); e != Err::Ok) return e;
+    p.blocks = u32(b.blocks.size());
+
+    const u32 ots = b.vts(0);
+    i64 at = 0;
+    for (Block& k : b.blocks) {
+        const u32 sts = b.vts(k.src);
+        k.OB = at;
+        k.OV = at + rescale(k.V - k.B, ots, sts);
+        k.OE = at + rescale(k.E - k.B, ots, sts);
+        k.OM = at + rescale(k.M - k.B, ots, sts);
+        at = k.OM;
+        if (at > kTimeMax / 4) return Err::TooLarge;
+    }
+    // Escala de película: múltiplo de la del video, para que las ediciones caigan
+    // exactas en un fotograma. Solo se usa la original si la del video es enorme.
+    const Movie& m0 = *movies[0];
+    p.mts = ots >= 1000 ? ots : ots * ((1000 + ots - 1) / ots);
+    if (ots > 200000) p.mts = max_of(m0.timescale, 1000u);
+
+    for (size_t i = 0; i < m0.tracks.size(); i++) {
+        const Track& t = m0.tracks[i];
+        if (opt.strip && !keep_when_stripping(t.handler)) continue;
+        if (const Err e = int(i) == m0.video ? b.video_track() : b.other_track(u32(i)); e != Err::Ok) return e;
+        if (t.drops_tables) p.warnings |= kWarnTables;
+    }
+    u64 samples = 0;
+    for (const OutTrack& t : p.tracks) {
+        p.movie_dur = max_of(p.movie_dur, t.movie_dur);
+        p.data += t.bytes;
+        samples += t.samples;
+    }
+    if (p.data > u64(kTimeMax)) return Err::TooLarge;
+    p.estimate = p.data + samples * 9 + 2048;
+    for (const Movie* m : movies) {
+        if (m->inconsistent) p.warnings |= kWarnInconsistent;
+        if (m->top_meta_lost && !opt.strip) p.warnings |= kWarnTopMeta;
+    }
+    return Err::Ok;
+}
+
+i64 FrameNav::frame_at(const Movie& m, i64 t) {
+    const VideoMap v = map_video(m, t);
+    Window w;
+    if (w.load(m, t - v.toff) != Err::Ok) return t;
+    return max_of(v.lo, w.at(t - v.toff) + v.toff);
+}
+
+i64 FrameNav::frame_end(const Movie& m, i64 t) {
+    const VideoMap v = map_video(m, t);
+    Window w;
+    if (w.load(m, t - v.toff) != Err::Ok) return t;
+    return min_of(m.end_ticks(), w.after(w.at(t - v.toff) + 1) + v.toff);
+}
+
+i64 FrameNav::step(const Movie& m, i64 t, int dir) {
+    const i64 cur = frame_at(m, t);
+    const i64 n = dir < 0 ? frame_at(m, cur - 1) : frame_end(m, cur);
+    return n >= m.end_ticks() ? cur : max_of(n, m.begin_ticks());
+}
+
+i64 FrameNav::key(const Movie& m, i64 t, int dir) {
+    const VideoMap v = map_video(m, t);
+    const i64 at = t - v.toff;
+    KeyHit k;
+    bool found = false;
+    if (dir <= 0) {
+        if (find_key(m, dir ? at - 1 : at, false, k, found) != Err::Ok || !found) return m.begin_ticks();
+        return max_of(v.lo, k.pts + v.toff);
+    }
+    Cursor c(*m.src, m.v());
+    c.seek_dts(clamp_time(at - m.v().max_cts));
+    Run r;
+    while (c.next(r)) {
+        if (!r.key) continue;
+        i64 pts = r.pts();
+        if (r.count > 1 && r.dur && pts <= at) {
+            const i64 j = (at - pts) / r.dur + 1;
+            if (j >= r.count) continue;
+            pts += j * r.dur;
+        }
+        if (pts > at) return pts + v.toff < v.hi ? pts + v.toff : t;
+    }
+    return t;
+}
+
+bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max) {
+    out.clear();
+    const Track& v = m.v();
+    if (v.all_sync()) return false;
+    Cursor c(*m.src, v);
+    Run r;
+    while (c.next(r)) {
+        if (!r.key) continue;
+        for (const Edit& e : v.edits) {
+            if (e.media < 0) continue;
+            const i64 es = rescale(e.start, v.timescale, m.timescale);
+            const i64 t = r.pts() - e.media + es;
+            const i64 ee = clamp_time(es + rescale(e.dur, v.timescale, m.timescale));
+            if (t < es || t >= ee) continue;
+            if (out.size() >= max) return false;
+            out.push_back(t);
+        }
+    }
+    return true;
+}
+
+}  // namespace lc

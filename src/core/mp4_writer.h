@@ -1,0 +1,19 @@
+// Escribe la salida: índice al principio y datos copiados sin tocar.
+#pragma once
+#include "mp4_plan.h"
+
+namespace lc {
+
+struct WriteResult {
+    u64 total = 0;     // bytes escritos
+    u64 data_off = 0;  // inicio de los datos dentro de mdat
+};
+
+// Tamaño exacto de la salida, sin escribir nada.
+Err measure(const Plan& p, WriteResult& r);
+Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r);
+
+// Relee la salida y la compara muestra a muestra con el plan.
+Err validate_output(const Plan& p, Source& out);
+
+}  // namespace lc
