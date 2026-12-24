@@ -130,6 +130,7 @@ struct Block {
     i64 dts_key = 0, dts_a = 0;
     KeyKind kind = KeyKind::Clean;
     i64 B = 0, V = 0, E = 0, M = 0;  // inicio de datos, inicio y fin visibles, fin de datos
+    i64 asked_end = 0;               // fin pedido, en tiempo de película
     // en ticks de salida
     i64 OB = 0, OV = 0, OE = 0, OM = 0;
 };
@@ -147,7 +148,8 @@ struct Builder {
     Err other_track(u32 tmpl);
     bool spread_head(const Block& b, i64 shift, u32 ots, u32& head) const;
     void edits(OutTrack& t, i64 org, u32 ts);
-    Err cra_patches(const Block& b);
+    Err cra_patches(const Block& b, u32 block);
+    void check_outside(const Track& t);
 };
 
 bool bad(double x) { return !(x == x) || x > 1e12 || x < -1e12; }
@@ -175,6 +177,7 @@ Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
         b.src = s.src;
         b.seg = seg;
         b.toff = es - ed.media;
+        b.asked_end = T1;
         const i64 ms = max_of(T0, es) - b.toff, me = min_of(T1, ee) - b.toff;
         const bool joined = !blocks.empty();
         // Los empalmes van siempre en un fotograma clave y sin nada oculto: así basta una
@@ -261,7 +264,13 @@ Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
 
         if (joined) {
             const Block& q = blocks.back();
-            if (user_start && q.src == b.src && q.toff == b.toff && q.V < b.V && b.B < q.M) return Err::NoKeyInGap;
+            // Se quiere quitar lo que hay entre ambos: si la clave cae antes, se repetiría.
+            if (user_start && q.src == b.src && q.toff == b.toff && T0 >= q.asked_end && b.B < q.M) {
+                KeyHit any;
+                bool seen = false;
+                if (const Err e = find_key(m, ms, false, any, seen); e != Err::Ok) return e;
+                return seen && any.pts >= q.M ? Err::NoCleanJoin : Err::NoKeyInGap;
+            }
         }
         blocks.push_back(b);
     }
@@ -326,7 +335,7 @@ Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
     return Err::Ok;
 }
 
-Err Builder::cra_patches(const Block& b) {
+Err Builder::cra_patches(const Block& b, u32 block) {
     const Movie& m = *mv[b.src];
     Run r;
     if (!sample_at(*m.src, m.v(), b.key, r)) return Err::Corrupt;
@@ -341,7 +350,7 @@ Err Builder::cra_patches(const Block& b) {
         for (u32 i = 0; i < ln; i++) n = n << 8 | h[i];
         if (!n || n > end - pos - ln) return Err::NoCleanJoin;
         // CRA -> BLA_N_LP: el cambio que el propio estándar prevé para empalmar.
-        if ((h[ln] >> 1 & 63) == 21) p.patches.push_back({b.src, pos + ln, u8((h[ln] & 0x81) | 18 << 1)});
+        if ((h[ln] >> 1 & 63) == 21) p.patches.push_back({b.src, block, pos + ln, u8((h[ln] & 0x81) | 18 << 1)});
         pos += ln + n;
     }
     return Err::Ok;
@@ -415,7 +424,7 @@ Err Builder::video_track() {
             t.pieces.push_back(q);
         }
         if (i && b.kind == KeyKind::HevcCra)
-            if (const Err e = cra_patches(b); e != Err::Ok) return e;
+            if (const Err e = cra_patches(b, u32(i)); e != Err::Ok) return e;
     }
     if (const Err e = finish_track(mv, t, ots); e != Err::Ok) return e;
     edits(t, org, ots);
@@ -576,8 +585,27 @@ Err Builder::other_track(u32 tmpl) {
     if (t.pieces.empty()) return Err::Ok;
     if (const Err e = finish_track(mv, t, ots); e != Err::Ok) return e;
     edits(t, org, ots);
+    if (t.edits.empty()) return Err::Ok;  // en la parte visible esta pista no tiene nada
     p.tracks.push_back(static_cast<OutTrack&&>(t));
     return Err::Ok;
+}
+
+// La película de salida dura lo que el video: avisar si algo queda fuera sin haberlo pedido.
+void Builder::check_outside(const Track& t) {
+    for (const Block& b : blocks) {
+        const Movie& m = *mv[b.src];
+        const int ti = map[b.src][size_t(&t - mv[0]->tracks.data())];
+        if (ti < 0) continue;
+        const u32 sv = vts(b.src);
+        const i64 lo = m.begin_ticks(), hi = m.end_ticks(), slack = sv / 5;
+        for (const Edit& e : m.tracks[size_t(ti)].edits) {
+            if (e.media < 0) continue;
+            const Track& s = m.tracks[size_t(ti)];
+            const i64 xs = rescale(e.start, sv, m.timescale);
+            const i64 xe = xs + min_of(rescale(e.dur, sv, m.timescale), rescale(max_of<i64>(0, s.end_pts - e.media), sv, s.timescale));
+            if ((b.V + b.toff <= lo && xs < lo - slack) || (b.asked_end >= hi && xe > hi + slack)) p.warnings |= kWarnOutside;
+        }
+    }
 }
 
 void Builder::edits(OutTrack& t, i64 org, u32 ts) {
@@ -707,6 +735,22 @@ bool same_config(Source& a, const Track& ta, Source& b, const Track& tb) {
     return true;
 }
 
+// Grados que gira el video al mostrarse, según tkhd; 1000 + algo si es otra transformación.
+u32 rotation(const Movie& m) {
+    Box tkhd;
+    u8 version = 0, x[20];
+    if (!find_box(*m.src, m.v().trak.body(), m.v().trak.end(), cc("tkhd"), tkhd) || !m.src->read(tkhd.body(), &version, 1)) return 0;
+    const u64 at = version ? 52 : 40;
+    if (tkhd.len() < at + 36 || !m.src->read(tkhd.body() + at, x, sizeof x)) return 0;
+    const auto sign = [&](u32 k) { const i32 v = i32(rd32(x + k)); return v > 0 ? 1 : v < 0 ? -1 : 0; };
+    const int a = sign(0), b = sign(4), c = sign(12), d = sign(16);
+    if (a >= 0 && !b && !c && d >= 0) return 0;
+    if (!a && b > 0 && c < 0 && !d) return 90;
+    if (a < 0 && !b && !c && d < 0) return 180;
+    if (!a && b < 0 && c > 0 && !d) return 270;
+    return u32(1000 + (a + 1) * 27 + (b + 1) * 9 + (c + 1) * 3 + d + 1);
+}
+
 Err match_tracks(const std::vector<Movie*>& mv, std::vector<std::vector<int>>& map, Plan& p) {
     const Movie& a = *mv[0];
     map.assign(mv.size(), std::vector<int>(a.tracks.size(), -1));
@@ -720,6 +764,8 @@ Err match_tracks(const std::vector<Movie*>& mv, std::vector<std::vector<int>>& m
         const Codec &x = a.v().codec, &y = b.v().codec;
         if (x.fourcc != y.fourcc) return differ(JoinDiff::VideoCodec, x.fourcc, 0, y.fourcc, 0);
         if (x.width != y.width || x.height != y.height) return differ(JoinDiff::Size, x.width, x.height, y.width, y.height);
+        const u32 ra = rotation(a), rb = rotation(b);
+        if (ra != rb) return differ(JoinDiff::Rotation, ra, 0, rb, 0);
         if (!same_config(*a.src, a.v(), *b.src, b.v())) return differ(JoinDiff::VideoConfig, x.fourcc, 0, y.fourcc, 0);
         map[f][size_t(a.video)] = b.video;
 
@@ -758,9 +804,10 @@ Err match_tracks(const std::vector<Movie*>& mv, std::vector<std::vector<int>>& m
 }
 
 bool keep_when_stripping(u32 handler) {
-    return handler == cc("vide") || handler == cc("soun") || handler == cc("sbtl") || handler == cc("subt") ||
-           handler == cc("text") || handler == cc("clcp");
+    return handler == cc("vide") || handler == cc("soun") || handler == cc("clcp");
 }
+
+bool is_text(u32 handler) { return handler == cc("sbtl") || handler == cc("subt") || handler == cc("text"); }
 
 // Edición de video que contiene t (o la más cercana), en ticks.
 struct VideoMap {
@@ -815,7 +862,12 @@ Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& seg
 
     for (size_t i = 0; i < m0.tracks.size(); i++) {
         const Track& t = m0.tracks[i];
-        if (opt.strip && !keep_when_stripping(t.handler)) continue;
+        if (opt.strip && !keep_when_stripping(t.handler)) {
+            // Los drones guardan la ruta GPS como subtítulos: se quitan, pero se avisa.
+            if (is_text(t.handler)) { p.warnings |= kWarnTrackDropped; p.dropped.push_back(t.handler); }
+            continue;
+        }
+        if (int(i) != m0.video) b.check_outside(t);
         if (const Err e = int(i) == m0.video ? b.video_track() : b.other_track(u32(i)); e != Err::Ok) return e;
         if (t.drops_tables) p.warnings |= kWarnTables;
     }

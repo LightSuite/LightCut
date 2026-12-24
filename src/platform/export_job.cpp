@@ -68,6 +68,16 @@ Err check_destination(const Plan&, const FileSource* const* sources, size_t n, c
     return Err::Ok;
 }
 
+// Un antivirus puede retener un instante el archivo recién cerrado.
+template <class F> static bool insist(F action) {
+    for (int k = 0;; k++) {
+        if (action()) return true;
+        const DWORD e = GetLastError();
+        if (k == 20 || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED)) { SetLastError(e); return false; }
+        Sleep(50);
+    }
+}
+
 ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_t n, const std::wstring& dest, Progress* progress) {
     ExportResult r;
     WriteResult w;
@@ -100,11 +110,11 @@ ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_
     r.bytes = check.size;
     check.close();
     if (r.err == Err::Ok && progress && !progress->step(p.data, p.data)) r.err = Err::Cancelled;
-    if (r.err == Err::Ok && !MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    if (r.err == Err::Ok && !insist([&] { return MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH) != 0; })) {
         r.win32 = GetLastError();
         r.err = r.win32 == ERROR_ALREADY_EXISTS || r.win32 == ERROR_FILE_EXISTS ? Err::Exists : Err::RenameFail;
     }
-    if (r.err != Err::Ok) DeleteFileW(tmp.c_str());
+    if (r.err != Err::Ok) insist([&] { return DeleteFileW(tmp.c_str()) != 0; });
     return r;
 }
 

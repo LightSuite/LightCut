@@ -65,7 +65,7 @@ def lag_ms(x, y, at_x, at_y, n, span=2400):
     return (k - (at_y - lo)) * 1000.0 / SR, float(c[k] / e[k])
 
 
-def check(name, args, expect_code=(0, 1)):
+def check(name, args, expect_code=(0, 1), audio_tracks=None):
     with tempfile.TemporaryDirectory(prefix="lc") as d:
         out, info = os.path.join(d, "o" + os.path.splitext(args[0])[1]), os.path.join(d, "i.json")
         r = run([EXE] + args + ["--o", out, "--json", info])
@@ -84,6 +84,10 @@ def check(name, args, expect_code=(0, 1)):
         got, err = frames(out)
         if err:
             bad.append("decodificar: " + err.splitlines()[0][:160])
+        # Lo que se pidió quitar no puede volver a aparecer.
+        for a, b in zip(j["segments"], j["segments"][1:]):
+            if a["file"] == b["file"] and b["requested_in"] >= a["requested_out"] and b["start"] < a["end"] - 5e-4:
+                bad.append(f"se repite contenido: termina en {a['end']:.3f} y sigue en {b['start']:.3f}")
         want, base = [], 0.0
         for s in j["segments"]:
             src = j["input"][s["file"]]
@@ -98,6 +102,8 @@ def check(name, args, expect_code=(0, 1)):
             if off > 0.0012:
                 bad.append(f"tiempos de video: {off * 1000:.2f} ms")
         n = sum(x["codec_type"] == "audio" for x in json.loads(p.stdout or b'{"streams":[]}').get("streams", []))
+        if audio_tracks is not None and n != audio_tracks:
+            bad.append(f"pistas de audio: {n}")
         for k in range(n):
             a, base = audio(out, k), 0.0
             for s in j["segments"]:
@@ -142,6 +148,17 @@ def main():
     for f in ("fragmented.mp4", "clip.mkv"):
         jobs.append((f"{f} se rechaza", [p(f), "--in", "1", "--out", "2"], (2,)))
     jobs.append(("unir tamaños distintos se rechaza", [p("h264_b.mp4"), p("other_size.mp4")], (2,)))
+    jobs.append(("orientación distinta se rechaza", [p("h264_b.mp4"), p("rot90.mp4")], (2,)))
+    # Sin una clave empalmable dentro del hueco no se puede quitar: antes se repetía el comienzo.
+    jobs.append(("h264_b.mp4 hueco corto se rechaza", [p("h264_b.mp4"), "--in", "0", "--out", "0.5", "--in", "1.0"], (2,)))
+    jobs.append(("long_gop.mp4 hueco sin clave se rechaza", [p("long_gop.mp4"), "--in", "0", "--out", "2", "--in", "6"], (2,)))
+    jobs.append(("h264_open.mp4 hueco sin clave limpia se rechaza", [p("h264_open.mp4"), "--in", "0", "--out", "2", "--in", "6"], (2,)))
+    # La clave del tercer tramo cambia de tipo al empalmar; el primero, que la contiene, no.
+    jobs.append(("hevc_open.mp4 tramos desordenados", [p("hevc_open.mp4"), "--in", "0", "--out", "6", "--in", "10", "--out", "11", "--in", "3.2", "--out", "5"], (0, 1)))
+    jobs.append(("audio_corto.mp4 exacto tras el audio", [p("audio_corto.mp4"), "--in", "7", "--exact"], (0, 1), 0))
+    jobs.append(("audio_corto.mp4 parte sin audio", [p("audio_corto.mp4"), "--in", "7"], (0, 1)))
+    jobs.append(("audio_largo.mp4 avisa lo que sobra", [p("audio_largo.mp4")], (1,)))
+    jobs.append(("subs.mp4 sin metadatos avisa los subtítulos", [p("subs.mp4"), "--strip-metadata"], (1,)))
     jobs.append(("rango vacío se rechaza", [p("h264_b.mp4"), "--in", "50", "--out", "60"], (2,)))
     jobs = [j for j in jobs if ONLY in j[0]]
     # Repartir por video, para que cada proceso aproveche su caché.

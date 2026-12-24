@@ -27,11 +27,25 @@ void print(const std::wstring& s, bool error) {
     WriteFile(h, u.data(), DWORD(u.size()), &n, nullptr);
 }
 
-bool write_text(const std::wstring& path, const std::string& text) {
-    const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+// Abre el informe antes de tocar nada. Solo reemplaza un archivo vacío o un informe anterior:
+// una ruta equivocada no puede borrar un video ni otro archivo.
+HANDLE open_report(const std::wstring& path) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    static const char mark[] = "{\"version\":\"";
+    char head[sizeof mark - 1];
     DWORD n = 0;
-    const bool ok = WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr) && n == text.size();
+    LARGE_INTEGER size, zero = {};
+    if (GetFileSizeEx(h, &size) && (!size.QuadPart || (ReadFile(h, head, sizeof head, &n, nullptr) && n == sizeof head && !memcmp(head, mark, n))) &&
+        SetFilePointerEx(h, zero, nullptr, FILE_BEGIN))
+        return h;
+    CloseHandle(h);
+    return INVALID_HANDLE_VALUE;
+}
+
+bool write_report(HANDLE h, const std::string& text) {
+    DWORD n = 0;
+    const bool ok = WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr) && n == text.size() && SetEndOfFile(h);
     CloseHandle(h);
     return ok;
 }
@@ -67,6 +81,12 @@ int print_usage(const Cli& c, bool ok) {
 
 int run_auto(const Cli& c) {
     const size_t n = c.files.size();
+    HANDLE report = nullptr;
+    if (!c.json.empty() && (report = open_report(c.json)) == INVALID_HANDLE_VALUE) {
+        print(tr(L"No se puede escribir el informe JSON en esa ruta, o ya hay ahí otro archivo. No se exportó nada.",
+                 L"The JSON report cannot be written to that path, or another file is already there. Nothing was exported."), true);
+        return 2;
+    }
     std::unique_ptr<FileSource[]> src(new FileSource[n]);
     std::unique_ptr<Movie[]> movies(new Movie[n]);
     std::vector<const FileSource*> handles;
@@ -92,6 +112,7 @@ int run_auto(const Cli& c) {
         failed = plan.diff.file;
     }
     if (err == Err::Ok) {
+        failed = n;  // desde aquí el problema es del destino, no de un archivo de entrada
         const std::wstring first = full_path(c.files[0]);
         dest = c.output.empty() ? free_name(first, n > 1 ? tr(L"unido", L"joined") : tr(L"corte", L"cut")) : full_path(c.output);
         if (c.dry_run) {
@@ -120,7 +141,7 @@ int run_auto(const Cli& c) {
     if (err == Err::JoinMismatch) message += L" " + diff_text(plan.diff);
     if (err != Err::Ok && n > 1 && failed < n) message += L" (" + c.files[failed] + L")";
 
-    if (!c.json.empty()) {
+    if (report) {
         Json j;
         j.open(nullptr, '{').str("version", std::string(LIGHTCUT_VERSION_ANSI)).number("code", u64(code)).str("error", std::string(err == Err::Ok ? "" : error_code(err)));
         j.str("message", message).number("win32", res.win32);
@@ -141,10 +162,7 @@ int run_auto(const Cli& c) {
         for (const u32 h : plan.dropped) j.str(nullptr, fourcc_text(h));
         j.close(']').close('}');
         j.text += "\n";
-        if (!write_text(c.json, j.text)) {
-            print(tr(L"No se pudo escribir el informe JSON.", L"The JSON report could not be written."), true);
-            return 2;
-        }
+        if (!write_report(report, j.text)) print(tr(L"No se pudo escribir el informe JSON.", L"The JSON report could not be written."), true);
     }
     if (err != Err::Ok) { print(message, true); return 2; }
     print((c.dry_run ? std::wstring(tr(L"Se crearía: ", L"Would create: ")) : std::wstring()) + dest + L"  " +

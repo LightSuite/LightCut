@@ -42,6 +42,25 @@ static void test_cli() {
     CHECK(!parse_cli({L"--in", L"5"}, c) && !parse_cli({L"a.mp4", L"--nada", L"5"}, c));
 }
 
+// Copia de una semilla con la matriz de tkhd girada 90 grados.
+static bool write_rotated(const wchar_t* from, const std::wstring& to) {
+    FileSource s;
+    if (s.open(from) != Err::Ok) return false;
+    std::vector<u8> d(size_t(s.size));
+    if (!s.read(0, d.data(), d.size())) return false;
+    for (size_t i = 0; i + 100 < d.size(); i++) {
+        if (memcmp(&d[i], "tkhd", 4)) continue;
+        static const u8 turn[20] = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0};
+        memcpy(&d[i + 4 + 40], turn, sizeof turn);
+        break;
+    }
+    const HANDLE h = CreateFileW(to.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    DWORD n = 0;
+    const bool ok = WriteFile(h, d.data(), DWORD(d.size()), &n, nullptr) && n == d.size();
+    CloseHandle(h);
+    return ok;
+}
+
 static std::vector<std::wstring> files_in(const wchar_t* dir) {
     std::vector<std::wstring> r;
     WIN32_FIND_DATAW f;
@@ -112,6 +131,21 @@ static void test_export() {
         FileSource s3;
         Movie m3;
         CHECK(s3.open(out.c_str()) == Err::Ok && open_movie(s3, m3) == Err::Ok && can_join(m, m3, d) == Err::Ok);
+
+        // Quitar algo dentro del primer GOP no puede devolver el comienzo otra vez.
+        CHECK(make_plan({&m}, {{0, 0, 0.1}, {0, 0.2, 1.5}}, {false, false}, p) == Err::NoKeyInGap);
+        CHECK(make_plan({&m}, {{0, 0.7, 1.5}, {0, 0, 0.6}}, {false, false}, p) == Err::Ok);  // reordenar sí vale
+
+        const std::wstring turned = dir + L"\\girado.mp4";
+        CHECK(write_rotated(L"src\\tests\\seeds\\avc.mp4", turned));
+        {
+            FileSource s4;
+            Movie m4;
+            CHECK(s4.open(turned.c_str()) == Err::Ok && open_movie(s4, m4) == Err::Ok);
+            CHECK(can_join(m, m4, d) == Err::JoinMismatch && d.what == JoinDiff::Rotation && d.a0 == 0 && d.b0 == 90 && !diff_text(d).empty());
+            CHECK(can_join(m4, m4, d) == Err::Ok);
+        }
+        DeleteFileW(turned.c_str());
 
         // Navegación: ir y volver un fotograma deja en el mismo sitio.
         const i64 t = FrameNav::frame_at(m, m.end_ticks() / 2), n = FrameNav::step(m, t, 1);

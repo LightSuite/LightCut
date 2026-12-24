@@ -23,7 +23,7 @@ const wchar_t* error_text(Err e) {
     case Err::EmptyRange: return tr(L"La parte elegida no contiene ningún fotograma.", L"The selected part contains no frames.");
     case Err::DataMissing: return tr(L"El archivo está incompleto: faltan datos de la parte elegida.", L"The file is incomplete: data for the selected part is missing.");
     case Err::NoKeyInGap: return tr(L"No hay ningún fotograma clave dentro de lo que quieres quitar. Amplía esa parte.", L"There is no keyframe inside the part you want to remove. Make that part longer.");
-    case Err::NoCleanJoin: return tr(L"Este video no tiene un punto donde se pueda empalmar sin recodificar.", L"This video has no point where it can be joined without re-encoding.");
+    case Err::NoCleanJoin: return tr(L"Cerca de ahí no hay un punto donde este video se pueda empalmar sin recodificar. Sí puedes cortar solo el comienzo o el final.", L"There is no nearby point where this video can be joined without re-encoding. You can still trim just the beginning or the end.");
     case Err::JoinMismatch: return tr(L"Los videos no se pueden unir sin recodificar.", L"The videos cannot be joined without re-encoding.");
     case Err::Write: return tr(L"No se pudo escribir el archivo nuevo. El original no cambió.", L"The new file could not be written. The original was not changed.");
     case Err::Cancelled: return tr(L"Cancelado. No se guardó nada.", L"Cancelled. Nothing was saved.");
@@ -89,6 +89,13 @@ std::wstring diff_text(const JoinDiff& d) {
     case JoinDiff::None: return L"";
     case JoinDiff::VideoCodec: what = tr(L"El códec de video es distinto", L"The video codec differs"); x = codec_name(d.a0); y = codec_name(d.b0); break;
     case JoinDiff::Size: what = tr(L"La resolución es distinta", L"The resolution differs"); x = pair(d.a0, L"×", d.a1); y = pair(d.b0, L"×", d.b1); break;
+    case JoinDiff::Rotation: {
+        what = tr(L"La orientación es distinta", L"The orientation differs");
+        const auto turn = [](u32 a) { return a < 360 ? format_number(a) + L"°" : std::wstring(tr(L"en espejo", L"mirrored")); };
+        x = turn(d.a0);
+        y = turn(d.b0);
+        break;
+    }
     case JoinDiff::VideoConfig: return tr(L"El video se grabó con otra configuración (perfil, color o ajustes del codificador).", L"The video was recorded with a different configuration (profile, color or encoder settings).");
     case JoinDiff::AudioCount: what = tr(L"La cantidad de pistas de audio es distinta", L"The number of audio tracks differs"); x = format_number(d.a0); y = format_number(d.b0); break;
     case JoinDiff::AudioCodec: what = tr(L"El códec de audio es distinto", L"The audio codec differs"); x = codec_name(d.a0); y = codec_name(d.b0); break;
@@ -116,6 +123,7 @@ std::vector<std::wstring> warning_texts(const Plan& p) {
         }
         r.push_back(s + L".");
     }
+    if (p.warnings & kWarnOutside) r.push_back(tr(L"Hay sonido o texto antes o después del video, y esa parte no se copia.", L"There is sound or text before or after the video, and that part is not copied."));
     if (p.warnings & kWarnTables) r.push_back(tr(L"Se perderán tablas auxiliares del índice; el video y el audio no cambian.", L"Auxiliary index tables will be lost; video and audio are unchanged."));
     if (p.warnings & kWarnTopMeta) r.push_back(tr(L"Se perderán metadatos externos al índice del video.", L"Metadata stored outside the video index will be lost."));
     if (p.warnings & kWarnInconsistent) r.push_back(tr(L"El índice original tiene tablas que no coinciden; se usa solo lo que es seguro.", L"The original index has mismatched tables; only the safe part is used."));

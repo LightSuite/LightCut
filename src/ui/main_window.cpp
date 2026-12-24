@@ -15,12 +15,12 @@ namespace {
 enum Id : int {
     kOpen = 1, kUndo, kMore, kPrev, kPlay, kNext, kMarkIn, kMarkOut, kIn, kOut, kKeep, kRemove, kExact, kStrip, kCut,
     kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin,
-    kTxtFile = 40, kTxtInfo, kTxtIn, kTxtOut, kTxtLen, kTxtSize, kTxtNote, kTxtPreview, kTxtTitle,
+    kTxtFile = 40, kTxtInfo, kTxtIn, kTxtOut, kTxtLen, kTxtSize, kTxtNote, kTxtPreview, kTxtTitle, kTxtMore,
     kRows = 100,  // fila i: +0 texto, +1 subir, +2 bajar, +3 quitar
     kMenuSaveAs = 2000, kMenuJoin, kMenuKeys, kMenuAbout, kMenuLang = 2010, kMenuTheme = 2020,
 };
 
-constexpr UINT kMsgPlayer = WM_APP + 1, kMsgProgress = WM_APP + 2, kMsgDone = WM_APP + 3;
+constexpr UINT kMsgPlayer = WM_APP + 1, kMsgProgress = WM_APP + 2, kMsgDone = WM_APP + 3, kMsgCommand = WM_APP + 4;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kMargin = 16, kBottom = 286, kTop = 52;
 constexpr size_t kMaxKeys = 200000;
@@ -46,7 +46,7 @@ std::wstring fps_text(const Movie& m) {
     return s + L" fps";
 }
 
-bool is_descendant_key(int id) { return id == kIn || id == kOut; }
+bool is_handle(int id) { return id == kIn || id == kOut; }
 
 }  // namespace
 
@@ -137,8 +137,15 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         if (w != SIZE_MINIMIZED && video_) refresh();
         return 0;
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {LONG(820 * s_), LONG(560 * s_)};
+    {
+        // Con mucha escala, el mínimo nunca pasa del área de trabajo.
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromWindow(h_, MONITOR_DEFAULTTONEAREST), &mi);
+        reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {min_of(LONG(820 * s_), mi.rcWork.right - mi.rcWork.left),
+                                                            min_of(LONG(560 * s_), mi.rcWork.bottom - mi.rcWork.top)};
         return 0;
+    }
     case WM_DPICHANGED: {
         s_ = float(HIWORD(w)) / 96;
         const RECT& r = *reinterpret_cast<RECT*>(l);
@@ -163,6 +170,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             files.push_back(f);
         }
         DragFinish(d);
+        if (!IsWindowEnabled(h_)) return 0;  // hay un diálogo abierto
         SetForegroundWindow(h_);
         open_files(files);
         return 0;
@@ -240,7 +248,9 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             if (GET_KEYSTATE_WPARAM(w) & MK_CONTROL) zoom(float(p.x) / s_, pow(0.8, n));
             else pan(-n * (v1_ - v0_) * 0.1);
         } else if (screen_ == Screen::Join) {
-            list_first_ = max_of(0, min_of(int(list_.size()) - 1, list_first_ - int(n)));
+            wheel_ += GET_WHEEL_DELTA_WPARAM(w);  // los paneles táctiles mandan fracciones
+            list_first_ = max_of(0, list_first_ - wheel_ / WHEEL_DELTA);
+            wheel_ %= WHEEL_DELTA;
             refresh();
         }
         return 0;
@@ -252,14 +262,17 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        // Mantener Enter no debe cortar y enseguida cancelar.
+        if ((w == VK_RETURN || w == VK_SPACE) && (l & 1 << 30)) return 0;
         if (m == WM_KEYDOWN && key(w)) return 0;
         break;
 
     case WM_TIMER:
         if (w == kTimer && screen_ == Screen::Edit) {
             const double t = player_.time() + FrameNav::mf_shift(mov(), pos_);
+            const bool seen = double(pos_) >= v0_ && double(pos_) <= v1_;  // si se desplazó la vista, no pelear con la persona
             if (player_.playing()) pos_ = min_of(i64(t * mov().v().timescale), mov().end_ticks());
-            follow(pos_);
+            if (seen) follow(pos_);
             if (!player_.playing()) { KillTimer(h_, kTimer); refresh(); }
             else invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 66});
         }
@@ -275,6 +288,11 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     }
     case kMsgProgress: invalidate(data_); return 0;
     case kMsgDone: finish_export(); return 0;
+    case kMsgCommand: {
+        const Widget* t = find(int(w));
+        if (t && t->focusable() && IsWindowEnabled(h_)) command(int(w));
+        return 0;
+    }
 
     case WM_CLOSE:
         if (job_) {  // cancelar y cerrar cuando el temporal ya esté borrado
@@ -323,7 +341,16 @@ void MainWindow::show_empty(const std::wstring& error) {
     SetWindowTextW(h_, L"LightCut");
     place_video();
     refresh();
+    screen_changed();
     uia_announce(h_, this, error);
+}
+
+// UI Automation no puede quedar esperando a que se cierre un diálogo o un menú.
+void MainWindow::uia_invoke(int id) { PostMessageW(h_, kMsgCommand, WPARAM(id), 0); }
+
+void MainWindow::screen_changed() {
+    uia_structure_changed(h_, this);
+    uia_focus_changed(h_, this, focus_);
 }
 
 void MainWindow::open_files(std::vector<std::wstring> files) {
@@ -344,6 +371,12 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     SetCursor(old);
     done_text_.clear();
     done_path_.clear();
+    if (opened.empty() && screen_ == Screen::Edit) {  // conservar lo que ya estaba abierto
+        done_text_ = error;
+        refresh();
+        uia_announce(h_, this, error);
+        return;
+    }
 
     if (join) {
         if (screen_ != Screen::Join) {
@@ -362,6 +395,7 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
         if (!error.empty()) notes_.push_back({error, true});
         place_video();
         refresh();
+        screen_changed();
         return;
     }
     if (opened.empty()) { show_empty(error); return; }
@@ -387,6 +421,7 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     go(pos_);  // puede haber una parte oculta antes del comienzo
     place_video();
     refresh();
+    screen_changed();
 }
 
 void MainWindow::open_dialog(bool add) {
@@ -426,8 +461,8 @@ std::wstring MainWindow::save_dialog() {
     const Doc& first = screen_ == Screen::Join ? *list_[0] : *doc_;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return r;
     const std::wstring name = free_name(first.path, screen_ == Screen::Join ? tr(L"unido", L"joined") : tr(L"corte", L"cut"));
-    const size_t dot = name.find_last_of(L'.');
-    const std::wstring ext = dot == std::wstring::npos ? L"mp4" : name.substr(dot + 1), mask = L"*." + ext;
+    const wchar_t* dot = PathFindExtensionW(name.c_str());
+    const std::wstring ext = *dot ? dot + 1 : L"mp4", mask = L"*." + ext;
     const COMDLG_FILTERSPEC type = {L"Video", mask.c_str()};
     d->SetFileTypes(1, &type);
     d->SetDefaultExtension(ext.c_str());
@@ -595,7 +630,7 @@ void MainWindow::step_focus(int dir, bool key) {
 }
 
 void MainWindow::uia_set(int id, double value) {
-    if (!is_descendant_key(id) || job_ || !doc_) return;
+    if (!is_handle(id) || job_ || !doc_) return;
     const Movie& m = mov();
     const i64 t = i64(value * m.v().timescale + 0.5);
     Marks k = marks_;
@@ -622,6 +657,7 @@ void MainWindow::start_export(const std::wstring& dest) {
     if (!job_->thread) { job_.reset(); notes_.insert(notes_.begin(), {error_text(Err::Internal), true}); }
     focus_ = kCancel;
     refresh();
+    screen_changed();
 }
 
 void MainWindow::finish_export() {
@@ -641,6 +677,7 @@ void MainWindow::finish_export() {
         done_text_ = error_text(j->result.err);
     }
     refresh();
+    screen_changed();
     uia_announce(h_, this, done_text_);
     if (j->result.err == Err::CreateFail) {  // carpeta sin permiso: elegir otra
         const std::wstring d = save_dialog();
@@ -736,7 +773,8 @@ void MainWindow::layout() {
             tr(L"Suelta un video aquí o pulsa para elegirlo", L"Drop a video here or press to choose one");
         if (!empty_error_.empty()) add(kTxtNote, Kind::Text, {(w - bw) / 2 + 24, (h + bh) / 2 - 76, bw - 48, 60}, empty_error_);
     }
-    if (!find(focus_)) focus_ = 0;
+    // Una manija puede salir un momento de la vista ampliada sin perder el foco.
+    if (!find(focus_) && !(screen_ == Screen::Edit && is_handle(focus_))) focus_ = 0;
 }
 
 void MainWindow::layout_edit(float w, float h) {
@@ -763,7 +801,8 @@ void MainWindow::layout_edit(float w, float h) {
     mo.enabled = !busy;
 
     // Vista previa
-    preview_ = {kMargin, kTop, w - 2 * kMargin, max_of(80.0f, h - kTop - kBottom)};
+    const float extra = done_text_.empty() ? 20.0f * max_of(0.0f, float(notes_.size()) - 3) : 0;  // todos los avisos a la vista
+    preview_ = {kMargin, kTop, w - 2 * kMargin, max_of(80.0f, h - kTop - kBottom - extra)};
     const PlayerState ps = player_.state();
     if (ps == PlayerState::NoVideo || ps == PlayerState::Failed) {
         const bool hevc = c.hevc, av1 = c.fourcc == cc("av01"), vp9 = c.fourcc == cc("vp09");
@@ -842,7 +881,7 @@ void MainWindow::layout_edit(float w, float h) {
     option(kExact, Kind::Check, tr(L"Inicio exacto", L"Exact start"), cfg_.exact, !marks_.remove || marks_.in == m.begin_ticks());
     option(kStrip, Kind::Check, tr(L"Quitar ubicación y datos personales", L"Remove location and personal data"), cfg_.strip, true);
 
-    notes_rect_ = {kMargin, y + 34, w - 2 * kMargin, 60};
+    notes_rect_ = {kMargin, y + 34, w - 2 * kMargin, 60 + extra};
     if (!done_text_.empty()) {
         add(kTxtNote, Kind::Text, notes_rect_, done_text_);
         if (!done_path_.empty()) {
@@ -868,8 +907,8 @@ void MainWindow::layout_join(float w, float h) {
     mo.name = tr(L"Más opciones", L"More options");
     mo.enabled = !busy;
 
-    const float top = 72, bottom = h - 156;
-    const int rows = max_of(1, int((bottom - top) / 58));
+    const float top = 72, bottom = h - 176;
+    const int rows = list_rows_ = max_of(1, int((bottom - top) / 58));
     list_first_ = max_of(0, min_of(list_first_, int(list_.size()) - rows));
     for (int i = list_first_; i < int(list_.size()) && i < list_first_ + rows; i++) {
         const float y = top + float(i - list_first_) * 58;
@@ -889,6 +928,11 @@ void MainWindow::layout_join(float w, float h) {
         }
     }
 
+    if (int(list_.size()) > rows) {
+        const std::wstring t = std::wstring(tr(L"Videos ", L"Videos ")) + format_number(u64(list_first_ + 1)) + L"-" + format_number(u64(min_of(int(list_.size()), list_first_ + rows))) +
+                               tr(L" de ", L" of ") + format_number(list_.size()) + tr(L"  ·  la rueda o Tab muestran el resto", L"  ·  use the wheel or Tab to see the rest");
+        add(kTxtMore, Kind::Text, {kMargin, h - 172, w - 2 * kMargin, 18}, t);
+    }
     float y = h - 144;
     data_ = {0, y, w, 44};
     const wchar_t *ad = tr(L"Agregar más", L"Add more"), *ba = tr(L"Volver", L"Back"), *st = tr(L"Quitar ubicación y datos personales", L"Remove location and personal data");
@@ -939,13 +983,27 @@ void MainWindow::set_focus(int id, bool visible) {
 }
 
 void MainWindow::next_focus(int dir) {
+    if (screen_ == Screen::Join && focus_ >= kRows) {  // la lista se desplaza con el foco
+        const int row = (focus_ - kRows) / 4;
+        const int first = list_first_;
+        if (dir > 0 && row + 1 >= list_first_ + list_rows_) list_first_ = min_of(row + 2, int(list_.size())) - list_rows_;
+        if (dir < 0 && row <= list_first_) list_first_ = max_of(0, row - 1);
+        if (list_first_ != first) layout();
+    }
     const int n = int(wid_.size());
     int at = -1;
     for (int i = 0; i < n; i++) if (wid_[size_t(i)].id == focus_) at = i;
     if (at < 0 && dir < 0) at = n;
     for (int k = 0; k < n; k++) {
         at = (at + dir + n) % n;
-        if (wid_[size_t(at)].focusable()) { set_focus(wid_[size_t(at)].id, true); return; }
+        const int id = wid_[size_t(at)].id;
+        if (!wid_[size_t(at)].focusable()) continue;
+        if (screen_ == Screen::Join && id >= kRows && focus_ < kRows) {  // se entra a la lista por su extremo
+            const int first = dir > 0 ? 0 : max_of(0, int(list_.size()) - list_rows_);
+            if (list_first_ != first) { list_first_ = first; layout(); next_focus(dir); return; }
+        }
+        set_focus(id, true);
+        return;
     }
 }
 
@@ -963,7 +1021,7 @@ bool MainWindow::key(WPARAM k) {
     if (ctrl) {
         if (k == 'O') command(kOpen);
         else if (k == 'Z') command(kUndo);
-        else if (k == 'S' && edit) command(kMenuSaveAs);
+        else if (k == 'S' && screen_ != Screen::Empty && !job_) command(kMenuSaveAs);
         else if ((k == VK_OEM_PLUS || k == VK_ADD) && edit) zoom(x_of(double(pos_)), 0.7);
         else if ((k == VK_OEM_MINUS || k == VK_SUBTRACT) && edit) zoom(x_of(double(pos_)), 1 / 0.7);
         else return false;
@@ -1002,9 +1060,15 @@ void MainWindow::command(int id) {
         if (what == 2 && i + 1 < list_.size()) std::swap(list_[i], list_[i + 1]);
         if (what == 3) list_.erase(list_.begin() + long(i));
         if (list_.empty()) { show_empty(L""); return; }
+        if (what != 3) {  // el foco acompaña al video que se movió
+            const int to = int(i) + (what == 1 ? -1 : 1), last = int(list_.size()) - 1;
+            focus_ = kRows + to * 4 + (to == 0 ? 2 : to == last ? 1 : what);
+            list_first_ = max_of(min_of(list_first_, to), to - list_rows_ + 1);
+        }
         done_text_.clear();
         check_join();
         refresh();
+        if (what != 3) uia_focus_changed(h_, this, focus_);
         return;
     }
     switch (id) {
@@ -1145,7 +1209,7 @@ void MainWindow::paint_widget(const Widget& w) {
         return;
     }
     const bool hot = w.enabled && hover_ == w.id && drag_ == Drag::None, pressed = down_ == w.id && hot;
-    const u32 ink = w.enabled ? pal_.text : pal_.muted;
+    const u32 ink = w.enabled ? pal_.text : pal_.off;
     const float dim = w.enabled ? 1.0f : 0.45f;
     switch (w.kind) {
     case Kind::Drop: {
@@ -1162,15 +1226,16 @@ void MainWindow::paint_widget(const Widget& w) {
             cv_.fill(w.r, pressed ? pal_.line : hot ? pal_.track : pal_.surface, 7);
             if (w.kind == Kind::Button) cv_.stroke(w.r, pal_.line, 7);
         }
-        if (w.kind == Kind::Icon) { cv_.text(w.icon, w.r, Font::Icon, w.enabled ? pal_.text : pal_.line, Align::Center); break; }
+        if (w.kind == Kind::Icon) { cv_.text(w.icon, w.r, Font::Icon, w.enabled ? pal_.text : pal_.contrast ? pal_.off : pal_.line, Align::Center); break; }
         Rect t = w.r;
         if (w.icon) { cv_.text(w.icon, {w.r.x + 10, w.r.y, 20, w.r.h}, Font::Icon, ink, Align::Center); t = {w.r.x + 34, w.r.y, w.r.w - 44, w.r.h}; }
         cv_.text(w.label, t, Font::Body, ink, w.icon ? Align::Left : Align::Center);
         break;
     }
     case Kind::Primary: {
-        const u32 back = w.enabled ? pal_.accent : pal_.track, fore = w.enabled ? pal_.on_accent : pal_.muted;
+        const u32 back = w.enabled ? pal_.accent : pal_.track, fore = w.enabled ? pal_.on_accent : pal_.off;
         cv_.fill(w.r, back, 9);
+        if (pal_.contrast && !w.enabled) cv_.stroke(w.r, pal_.off, 9);
         if (hot) cv_.fill(w.r, pressed ? 0x000000 : 0xFFFFFF, 9, 0.14f);
         if (w.icon) {
             const float tw = cv_.measure(w.label, Font::Strong), x = w.r.x + (w.r.w - tw - 26) / 2;
@@ -1194,7 +1259,7 @@ void MainWindow::paint_widget(const Widget& w) {
         break;
     }
     case Kind::Handle:
-        cv_.fill(w.r, w.enabled ? pal_.accent : pal_.muted, 4);
+        cv_.fill(w.r, w.enabled ? pal_.accent : pal_.off, 4);
         if (hot) cv_.fill(w.r, 0xFFFFFF, 4, 0.18f);
         if (pal_.contrast) cv_.stroke(w.r, pal_.back, 4, 2);
         cv_.text(w.label, w.r, Font::Small, pal_.on_accent, Align::Center);

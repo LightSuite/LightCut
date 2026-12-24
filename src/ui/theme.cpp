@@ -28,11 +28,11 @@ Palette make_palette(ThemeMode mode) {
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
         const u32 back = sys(COLOR_WINDOW), text = sys(COLOR_WINDOWTEXT), hi = sys(COLOR_HIGHLIGHT);
         const bool dark = ((back >> 16) + (back >> 8 & 255) + (back & 255)) < 384;
-        return {back, back, text, text, text, hi, sys(COLOR_HIGHLIGHTTEXT), hi, back, text, text, dark, true};
+        return {back, back, text, text, text, hi, sys(COLOR_HIGHLIGHTTEXT), hi, back, text, text, dark, true, sys(COLOR_GRAYTEXT)};
     }
     if (mode == ThemeMode::Dark || (mode == ThemeMode::System && system_dark()))
-        return {0x1B1A19, 0x282624, 0xF3F0EB, 0xABA69D, 0x45413C, 0xFF8F52, 0x24130A, 0x6B3F28, 0x33302D, 0xF5C451, 0xFF9C8F, true, false};
-    return {0xF8F6F2, 0xFFFFFF, 0x211F1C, 0x67625A, 0xD6D1C7, 0xB93F0B, 0xFFFFFF, 0xF3C9B3, 0xE7E3DA, 0x8A5A00, 0xB3261E, false, false};
+        return {0x1B1A19, 0x282624, 0xF3F0EB, 0xABA69D, 0x45413C, 0xFF8F52, 0x24130A, 0x6B3F28, 0x33302D, 0xF5C451, 0xFF9C8F, true, false, 0xABA69D};
+    return {0xF8F6F2, 0xFFFFFF, 0x211F1C, 0x67625A, 0xD6D1C7, 0xB93F0B, 0xFFFFFF, 0xF3C9B3, 0xE7E3DA, 0x8A5A00, 0xB3261E, false, false, 0x67625A};
 }
 
 void apply_window_theme(HWND h, const Palette& p) {

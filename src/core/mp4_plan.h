@@ -24,6 +24,7 @@ enum Warn : u32 {
     kWarnInconsistent = 64,  // el índice original traía tablas que no coinciden
     kWarnEdits = 128,        // una pista usa una edición que no se copia completa
     kWarnJoinMeta = 256,     // al unir, los metadatos salen del primer archivo
+    kWarnOutside = 512,      // hay sonido o texto antes o después del video, y no se copia
 };
 
 // Muestras [a, b) consecutivas de una pista de origen, colocadas en la salida.
@@ -53,7 +54,7 @@ struct OutTrack {
 };
 
 struct Patch {
-    u32 src = 0;
+    u32 src = 0, block = 0;
     u64 off = 0;
     u8 value = 0;
 };
@@ -65,7 +66,7 @@ struct SegInfo {
 };
 
 struct JoinDiff {
-    enum What : u8 { None, VideoCodec, Size, VideoConfig, AudioCount, AudioCodec, AudioFormat, AudioConfig } what = None;
+    enum What : u8 { None, VideoCodec, Size, VideoConfig, AudioCount, AudioCodec, AudioFormat, AudioConfig, Rotation } what = None;
     u32 file = 0;           // archivo que no coincide con el primero
     u32 a0 = 0, a1 = 0;     // valores del primero
     u32 b0 = 0, b1 = 0;     // valores del otro

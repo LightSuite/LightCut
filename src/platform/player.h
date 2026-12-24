@@ -5,6 +5,7 @@
 #include "../core/bytes.h"
 
 struct IMFMediaEngineEx;
+struct ID3D11Device;
 
 namespace lc {
 
@@ -30,11 +31,13 @@ public:
 private:
     static DWORD WINAPI start_thread(void* self);
     bool start_mf();
+    void create_device();
     bool create();
     void join();
     void apply_seek();
     IMFMediaEngineEx* engine_ = nullptr;
     struct IUnknown* manager_ = nullptr;
+    ID3D11Device* device_ = nullptr;
     HWND video_ = nullptr, notify_ = nullptr;
     UINT msg_ = 0;
     std::wstring path_;

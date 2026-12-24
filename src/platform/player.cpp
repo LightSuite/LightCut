@@ -76,12 +76,18 @@ bool Player::start_mf() {
         !bind(plat, "MFCreateAttributes", g_api.attributes) || !bind(plat, "MFCreateFile", g_api.file))
         return false;  // ediciones N de Windows sin el paquete multimedia
     if (FAILED(g_api.startup(MF_VERSION, MFSTARTUP_LITE))) return false;
+    create_device();
+    return true;
+}
 
+void Player::create_device() {
     // Decodificación por hardware si se puede; si no, el motor usa la CPU.
+    drop(device_);
+    drop(manager_);
     ID3D11Device* dev = nullptr;
     UINT token = 0;
     IMFDXGIDeviceManager* mgr = nullptr;
-    if (bind(plat, "MFCreateDXGIDeviceManager", g_api.dxgi) && bind(system_dll(L"d3d11.dll"), "D3D11CreateDevice", g_api.device) &&
+    if (bind(system_dll(L"mfplat.dll"), "MFCreateDXGIDeviceManager", g_api.dxgi) && bind(system_dll(L"d3d11.dll"), "D3D11CreateDevice", g_api.device) &&
         SUCCEEDED(g_api.device(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, nullptr))) {
         ID3D10Multithread* mt = nullptr;
@@ -91,9 +97,8 @@ bool Player::start_mf() {
         }
         if (SUCCEEDED(g_api.dxgi(&token, &mgr)) && FAILED(mgr->ResetDevice(dev, token))) drop(mgr);
     }
-    drop(dev);
+    device_ = dev;
     manager_ = mgr;
-    return true;
 }
 
 bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
@@ -110,6 +115,7 @@ bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
 }
 
 bool Player::create() {
+    if (device_ && FAILED(device_->GetDeviceRemovedReason())) create_device();  // la GPU se reinició
     IMFMediaEngineClassFactory* factory = nullptr;
     IMFAttributes* attr = nullptr;
     IMFMediaEngine* base = nullptr;
@@ -156,6 +162,7 @@ void Player::shutdown() {
     close();
     join();
     drop(manager_);
+    drop(device_);
     if (mf_ok_) g_api.shutdown();
     mf_ok_ = false;
 }
@@ -203,6 +210,7 @@ void Player::seek(double seconds) {
 
 void Player::apply_seek() {
     if (state_ != PlayerState::Ready || seeking_ || want_ < 0) return;
+    if (engine_->IsEnded()) pause();  // si no, al salir del final sigue reproduciendo solo
     if (SUCCEEDED(engine_->SetCurrentTimeEx(want_, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL))) seeking_ = true;
     want_ = -1;
 }

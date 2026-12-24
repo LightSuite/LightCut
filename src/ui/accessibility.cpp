@@ -16,6 +16,7 @@ struct Api {
     HRESULT(WINAPI* prop)(IRawElementProviderSimple*, PROPERTYID, VARIANT, VARIANT);
     HRESULT(WINAPI* notify)(IRawElementProviderSimple*, int, int, BSTR, BSTR);
     BOOL(WINAPI* listening)();
+    HRESULT(WINAPI* structure)(IRawElementProviderSimple*, StructureChangeType, int*, int);
     bool ready = false;
 };
 Api g;
@@ -31,6 +32,7 @@ bool load() {
     get("UiaRaiseAutomationPropertyChangedEvent", g.prop);
     get("UiaRaiseNotificationEvent", g.notify);
     get("UiaClientsAreListening", g.listening);
+    get("UiaRaiseStructureChangedEvent", g.structure);
     g.ready = g.ret && g.host && g.event && g.prop && g.listening;
     return g.ready;
 }
@@ -268,6 +270,13 @@ void uia_value_changed(HWND, UiaHost*, int id) {
     p->GetPropertyValue(UIA_NamePropertyId, &n);
     g.prop(p, UIA_NamePropertyId, a, n);
     VariantClear(&n);
+    p->Release();
+}
+
+void uia_structure_changed(HWND, UiaHost*) {
+    if (!listening() || !g_host || !g.structure) return;
+    Provider* p = new Provider(0);
+    g.structure(p, StructureChangeType_ChildrenInvalidated, nullptr, 0);
     p->Release();
 }
 

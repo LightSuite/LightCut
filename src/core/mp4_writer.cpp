@@ -11,7 +11,7 @@ struct OutRun {
     u64 off = 0;
     u32 src = 0, track = 0, index = 0;
     u8 key = 0;
-    u32 piece = 0;
+    u32 piece = 0, block = 0;
     bool new_chunk = false;
 };
 
@@ -56,6 +56,7 @@ public:
         o.index = r.index;
         o.key = r.key;
         o.piece = u32(piece_);
+        o.block = q.block;
         o.new_chunk = r.new_chunk;
         o.cts = i32(rescale(r.cts, ts_, s.timescale) + q.cts_add);
         if (left == 1) o.dur = q.last_dur;
@@ -601,12 +602,12 @@ Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {
     u64 done = 0;
     while (have) {
         // Unir muestras contiguas en el origen en una sola lectura.
-        const u32 src = run.src;
+        const u32 src = run.src, block = run.block;
         u64 off = run.off, end = run.off;
         do {
             end += u64(run.count) * run.size;
             have = m.next(track, run);
-        } while (have && run.src == src && run.off == end);
+        } while (have && run.src == src && run.block == block && run.off == end);
         Source& s = *p.movies[src]->src;
         if (end > s.size) return Err::DataMissing;
         while (off < end) {
@@ -616,7 +617,7 @@ Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {
             const size_t n = size_t(min_of<u64>(cap, end - off));
             if (!s.read(off, b, n)) return Err::Read;
             for (const Patch& x : p.patches)
-                if (x.src == src && x.off >= off && x.off < off + n) b[x.off - off] = x.value;
+                if (x.src == src && x.block == block && x.off >= off && x.off < off + n) b[x.off - off] = x.value;
             w.advance(n);
             off += n;
             done += n;

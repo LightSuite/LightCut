@@ -54,7 +54,7 @@ private:
     const std::vector<Widget>& widgets() const override { return wid_; }
     int focused() const override { return focus_; }
     float dip_scale() const override { return s_; }
-    void uia_invoke(int id) override { command(id); }
+    void uia_invoke(int id) override;
     void uia_set(int id, double value) override;
     void uia_focus(int id) override { SetFocus(h_); set_focus(id, true); }
 
@@ -100,6 +100,7 @@ private:
     void menu(POINT screen);
     void set_focus(int id, bool visible);
     void next_focus(int dir);
+    void screen_changed();       // avisa a UI Automation que los controles son otros
     int hit(float x, float y) const;
     const Widget* find(int id) const;
     Widget& add(int id, Kind k, const Rect& r, const std::wstring& label, const wchar_t* icon = nullptr);
@@ -139,7 +140,7 @@ private:
 
     std::vector<std::unique_ptr<Doc>> list_;
     std::vector<std::wstring> list_error_;
-    int list_first_ = 0;
+    int list_first_ = 0, list_rows_ = 1, wheel_ = 0;
 
     std::unique_ptr<Job> job_;
     std::wstring done_path_;
