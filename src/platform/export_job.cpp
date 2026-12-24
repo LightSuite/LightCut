@@ -105,7 +105,7 @@ ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_
     if (!sink.finish()) { r.err = Err::Write; r.win32 = sink.error(); return r; }
 
     FileSource check;
-    r.err = check.open(tmp.c_str());
+    r.err = insist([&] { return check.open(tmp.c_str()) == Err::Ok; }) ? Err::Ok : Err::OpenFail;
     if (r.err == Err::Ok) r.err = validate_output(p, check);
     r.bytes = check.size;
     check.close();

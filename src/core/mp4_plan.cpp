@@ -122,6 +122,20 @@ Err first_key(const Movie& m, bool joinable, KeyHit& hit) {
     return c.err() != Err::Ok ? c.err() : joinable ? Err::NoCleanJoin : Err::Corrupt;
 }
 
+// ¿Queda después de t alguna clave donde se pueda empalmar?
+Err join_after(const Movie& m, i64 t, bool& found) {
+    Cursor c(*m.src, m.v());
+    c.seek_dts(clamp_time(t - m.v().max_cts));
+    Run r;
+    found = false;
+    while (!found && c.next(r)) {
+        if (!r.key || r.pts() + i64(r.count - 1) * r.dur <= t) continue;
+        const KeyKind kind = key_kind(*m.src, m.v(), r);
+        found = kind == KeyKind::Clean || kind == KeyKind::HevcCra;
+    }
+    return c.err();
+}
+
 // Bloque: tramo continuo de video de un origen. Tiempos en ticks de su video.
 struct Block {
     u32 src = 0, seg = 0;
@@ -274,7 +288,10 @@ Err Builder::add_segment(const Segment& s, u32 seg, bool last_segment) {
                 KeyHit any;
                 bool seen = false;
                 if (const Err e = find_key(m, ms, false, any, seen); e != Err::Ok) return e;
-                return seen && any.pts >= q.M ? Err::NoCleanJoin : Err::NoKeyInGap;
+                if (seen && any.pts >= q.M) return Err::NoCleanJoin;
+                // Ampliar la parte solo sirve si más adelante hay dónde empalmar.
+                if (const Err e = join_after(m, ms, seen); e != Err::Ok) return e;
+                return seen ? Err::NoKeyInGap : Err::NoCleanJoin;
             }
         }
         blocks.push_back(b);
@@ -811,7 +828,7 @@ Err match_tracks(const std::vector<Movie*>& mv, std::vector<std::vector<int>>& m
         }
         for (size_t j = 0; j < b.tracks.size(); j++)
             if (!used[j]) { p.warnings |= kWarnTrackDropped; p.dropped.push_back(b.tracks[j].handler); }
-        p.warnings |= kWarnJoinMeta;
+        if (!p.opt.strip) p.warnings |= kWarnJoinMeta;
     }
     return Err::Ok;
 }
@@ -881,7 +898,7 @@ static Err build_plan(const std::vector<Movie*>& movies, const std::vector<Segme
             if (is_text(t.handler)) { p.warnings |= kWarnTrackDropped; p.dropped.push_back(t.handler); }
             continue;
         }
-        if (int(i) != m0.video) b.check_outside(t);
+        if (t.is_audio() || is_text(t.handler) || t.handler == cc("clcp")) b.check_outside(t);
         if (const Err e = int(i) == m0.video ? b.video_track() : b.other_track(u32(i)); e != Err::Ok) return e;
         if (t.drops_tables) p.warnings |= kWarnTables;
     }

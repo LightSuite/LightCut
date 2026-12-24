@@ -115,3 +115,28 @@ Consecuencias en LightCut:
 | Archivos hostiles | `scripts/fuzz.sh` con ASan y UBSan |
 | Ventana | `src/tests/shots.py` (capturas), `uia.ps1` (accesibilidad), `bench_ui.py` (arranque y memoria) |
 | Motor | `src/tests/bench.py` (velocidad y memoria), `mf_times.cpp` y `raw_offset.py` (reproductores que ignoran `elst`) |
+
+## Mediciones
+
+Versión 0.1.0. Ryzen 9 9900X, 64 GB, SSD NVMe NTFS, Windows 11 Pro (compilación 26300), monitor a 100 %.
+Mediana de 7 ejecuciones con `bench.py` y `bench_ui.py`; el archivo de origen ya estaba en la caché del sistema.
+
+| Qué | Límite | Medido |
+|---|---|---|
+| Tamaño del .exe | 500 KB (meta: 250 KB) | 240 KB |
+| Ventana vacía lista | 150 ms | 60 ms (56–67) |
+| Memoria privada con la ventana vacía | 10 MB | 5,7 MB |
+| Video de 2 h: del arranque a la línea de tiempo | 300 ms | 97 ms (85–125) |
+| Exportar 5,23 GB frente a `CopyFileEx` | 80 % | 113 % (2,03 GB/s) |
+| Memoria privada máxima al exportar | 50 MB | 18,4 MB |
+| Memoria privada con vista previa | se informa | 125 MB en 320×240; unos 200–217 MB en 1080p |
+| Procesador al reproducir / en pausa | se informa | 20 % de un núcleo / 0 % |
+
+## Revisiones
+
+Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribieron, y cada uno volvió a revisar las correcciones:
+
+- **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
+- **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
+
+Matriz de cortes: 302 de 302, desfase de audio máximo de 0,042 ms. Fuzzing: 1.000.000 de archivos dañados sin fallas con ASan y UBSan.

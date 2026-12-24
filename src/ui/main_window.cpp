@@ -181,6 +181,9 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         focus_ring_ = false;
         const int id = hit(x, y);
         const Widget* t = find(id);
+        // Con doble clic en Cortar, el segundo caería en Cancelar o cortaría otra vez.
+        if (m == WM_LBUTTONDBLCLK && t && (id != pressed_ || t->kind == Kind::Primary)) return 0;
+        pressed_ = id;
         if (t && t->kind == Kind::Handle && t->enabled) {
             drag_ = id == kIn ? Drag::In : Drag::Out;
             drag_start_ = marks_;
@@ -371,8 +374,9 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     SetCursor(old);
     done_text_.clear();
     done_path_.clear();
-    if (opened.empty() && screen_ == Screen::Edit) {  // conservar lo que ya estaba abierto
-        done_text_ = error;
+    if (screen_ == Screen::Edit && opened.size() < (join ? 2 : 1)) {  // conservar lo que ya estaba abierto
+        replan();
+        notes_.insert(notes_.begin(), {error, true});
         refresh();
         uia_announce(h_, this, error);
         return;
@@ -392,10 +396,11 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
         focus_ = kJoin;
         SetWindowTextW(h_, L"LightCut");
         check_join();
-        if (!error.empty()) notes_.push_back({error, true});
+        if (!error.empty()) notes_.insert(notes_.begin(), {error, true});
         place_video();
         refresh();
         screen_changed();
+        uia_announce(h_, this, error);
         return;
     }
     if (opened.empty()) { show_empty(error); return; }
@@ -618,12 +623,12 @@ void MainWindow::step_focus(int dir, bool key) {
     const Movie& m = mov();
     if (focus_ == kIn && focus_ring_) {
         const i64 t = key ? FrameNav::key(m, marks_.in, dir) : FrameNav::step(m, marks_.in, dir);
-        if (t < marks_.out) { set_marks({t, marks_.out, marks_.remove}); go(t); }
+        if (t < marks_.out) { follow(t); set_marks({t, marks_.out, marks_.remove}); go(t); }
     } else if (focus_ == kOut && focus_ring_) {
         const i64 o = marks_.out;
         const i64 t = key ? (dir > 0 && FrameNav::key(m, o, 1) <= o ? m.end_ticks() : FrameNav::key(m, o, dir))
                           : dir > 0 ? (o >= m.end_ticks() ? o : FrameNav::frame_end(m, o)) : FrameNav::frame_at(m, o - 1);
-        if (t > marks_.in) { set_marks({marks_.in, t, marks_.remove}); go(FrameNav::frame_at(m, t - 1)); }
+        if (t > marks_.in) { follow(t); set_marks({marks_.in, t, marks_.remove}); go(FrameNav::frame_at(m, t - 1)); }
     } else {
         go(key ? FrameNav::key(m, pos_, dir) : FrameNav::step(m, pos_, dir));
     }
@@ -636,6 +641,7 @@ void MainWindow::uia_set(int id, double value) {
     Marks k = marks_;
     if (id == kIn) k.in = FrameNav::frame_at(m, max_of(m.begin_ticks(), min_of(t, k.out - 1)));
     else k.out = max_of(FrameNav::frame_end(m, k.in), t >= m.end_ticks() ? m.end_ticks() : FrameNav::frame_at(m, t));
+    follow(id == kIn ? k.in : k.out);
     set_marks(k);
 }
 
@@ -909,7 +915,8 @@ void MainWindow::layout_join(float w, float h) {
     mo.name = tr(L"Más opciones", L"More options");
     mo.enabled = !busy;
 
-    const float top = 72, bottom = h - 176;
+    const float extra = done_text_.empty() ? 20.0f * max_of(0.0f, float(notes_.size()) - 3) : 0;
+    const float top = 72, bottom = h - 176 - extra;
     const int rows = list_rows_ = max_of(1, int((bottom - top) / 58));
     list_first_ = max_of(0, min_of(list_first_, int(list_.size()) - rows));
     for (int i = list_first_; i < int(list_.size()) && i < list_first_ + rows; i++) {
@@ -933,9 +940,9 @@ void MainWindow::layout_join(float w, float h) {
     if (int(list_.size()) > rows) {
         const std::wstring t = std::wstring(tr(L"Videos ", L"Videos ")) + format_number(u64(list_first_ + 1)) + L"-" + format_number(u64(min_of(int(list_.size()), list_first_ + rows))) +
                                tr(L" de ", L" of ") + format_number(list_.size()) + tr(L"  ·  la rueda o Tab muestran el resto", L"  ·  use the wheel or Tab to see the rest");
-        add(kTxtMore, Kind::Text, {kMargin, h - 172, w - 2 * kMargin, 18}, t);
+        add(kTxtMore, Kind::Text, {kMargin, h - 172 - extra, w - 2 * kMargin, 18}, t);
     }
-    float y = h - 144;
+    float y = h - 144 - extra;
     data_ = {0, y, w, 44};
     const wchar_t *ad = tr(L"Agregar más", L"Add more"), *ba = tr(L"Volver", L"Back"), *st = tr(L"Quitar ubicación y datos personales", L"Remove location and personal data");
     const float aw = width(ad, 50), bw = width(ba, 28);
@@ -949,7 +956,7 @@ void MainWindow::layout_join(float w, float h) {
         const std::wstring n = std::wstring(tr(L"Unir ", L"Join ")) + format_number(list_.size()) + tr(L" videos", L" videos");
         add(kJoin, Kind::Primary, {right - 170, y, 170, 44}, n).enabled = plan_err_ == Err::Ok;
     }
-    notes_rect_ = {kMargin, y + 60, w - 2 * kMargin, 60};
+    notes_rect_ = {kMargin, y + 60, w - 2 * kMargin, 60 + extra};
     if (!done_text_.empty()) {
         add(kTxtNote, Kind::Text, notes_rect_, done_text_);
         if (!done_path_.empty()) {
@@ -958,6 +965,10 @@ void MainWindow::layout_join(float w, float h) {
             add(kFolder, Kind::Button, {right - 12 - kw - 8 - fw, y + 72, fw, 36}, f, kIcoFolder);
             add(kCopy, Kind::Button, {right - 12 - kw, y + 72, kw, 36}, k, kIcoCopy);
         }
+    } else if (!notes_.empty()) {
+        std::wstring all;
+        for (const Note& n : notes_) all += (all.empty() ? L"" : L" ") + n.text;
+        add(kTxtNote, Kind::Text, notes_rect_, all);
     }
 }
 
@@ -991,6 +1002,10 @@ void MainWindow::next_focus(int dir) {
         if (dir > 0 && row + 1 >= list_first_ + list_rows_) list_first_ = min_of(row + 2, int(list_.size())) - list_rows_;
         if (dir < 0 && row <= list_first_) list_first_ = max_of(0, row - 1);
         if (list_first_ != first) layout();
+    }
+    if (is_handle(focus_) && !find(focus_)) {  // la manija quedó fuera de la vista ampliada
+        follow(focus_ == kIn ? marks_.in : marks_.out);
+        layout();
     }
     const int n = int(wid_.size());
     int at = -1;
@@ -1091,6 +1106,7 @@ void MainWindow::command(int id) {
         done_text_.clear();
         if (edit) replan(); else check_join();
         refresh();
+        uia_state_changed(h_, this, id);
         return;
     case kJoin: if (plan_err_ == Err::Ok) start_export(free_name(list_[0]->path, tr(L"unido", L"joined"))); return;
     case kMenuSaveAs: if (plan_err_ == Err::Ok && screen_ != Screen::Empty) start_export(save_dialog()); return;
@@ -1137,9 +1153,8 @@ void MainWindow::command(int id) {
         set_marks({t > marks_.in ? marks_.in : m.begin_ticks(), t, marks_.remove});
         return;
     }
-    case kKeep: set_marks({marks_.in, marks_.out, false}); return;
-    case kRemove: set_marks({marks_.in, marks_.out, true}); return;
-    case kExact: cfg_.exact = !cfg_.exact; done_text_.clear(); replan(); refresh(); return;
+    case kKeep: case kRemove: set_marks({marks_.in, marks_.out, id == kRemove}); uia_state_changed(h_, this, id); return;
+    case kExact: cfg_.exact = !cfg_.exact; done_text_.clear(); replan(); refresh(); uia_state_changed(h_, this, id); return;
     case kUndo:
         if (undo_.empty()) return;
         {

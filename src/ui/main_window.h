@@ -118,7 +118,7 @@ private:
     Player player_;
     Screen screen_ = Screen::Empty;
     std::vector<Widget> wid_;
-    int focus_ = 0, hover_ = 0, down_ = 0;
+    int focus_ = 0, hover_ = 0, down_ = 0, pressed_ = 0;
     bool focus_ring_ = false;
     std::wstring empty_error_;
 

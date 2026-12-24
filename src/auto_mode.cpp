@@ -32,7 +32,7 @@ void print(const std::wstring& s, bool error) {
 HANDLE open_report(const std::wstring& path) {
     const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return h;
-    static const char mark[] = "{\"version\":\"";
+    static const char mark[] = "{\"lightcut\":\"";
     char head[sizeof mark - 1];
     DWORD n = 0;
     LARGE_INTEGER size, zero = {};
@@ -82,6 +82,10 @@ int print_usage(const Cli& c, bool ok) {
 int run_auto(const Cli& c) {
     const size_t n = c.files.size();
     HANDLE report = nullptr;
+    if (!c.json.empty() && !c.output.empty() && !lstrcmpiW(full_path(c.json).c_str(), full_path(c.output).c_str())) {
+        print(tr(L"El informe JSON y el video no pueden ser el mismo archivo.", L"The JSON report and the video cannot be the same file."), true);
+        return 2;
+    }
     if (!c.json.empty() && (report = open_report(c.json)) == INVALID_HANDLE_VALUE) {
         print(tr(L"No se puede escribir el informe JSON en esa ruta, o ya hay ahí otro archivo. No se exportó nada.",
                  L"The JSON report cannot be written to that path, or another file is already there. Nothing was exported."), true);
@@ -135,7 +139,7 @@ int run_auto(const Cli& c) {
     }
     // Lo que el usuario pidió expresamente (--exact, unir) se informa, pero no es advertencia.
     const u32 serious = plan.warnings & ~((c.exact ? u32(kWarnHidden) : 0u) | u32(kWarnJoinMeta));
-    const int code = err != Err::Ok ? 2 : serious ? 1 : 0;
+    int code = err != Err::Ok ? 2 : serious ? 1 : 0;
 
     std::wstring message = error_text(err);
     if (err == Err::JoinMismatch) message += L" " + diff_text(plan.diff);
@@ -143,7 +147,7 @@ int run_auto(const Cli& c) {
 
     if (report) {
         Json j;
-        j.open(nullptr, '{').str("version", std::string(LIGHTCUT_VERSION_ANSI)).number("code", u64(code)).str("error", std::string(err == Err::Ok ? "" : error_code(err)));
+        j.open(nullptr, '{').str("lightcut", std::string(LIGHTCUT_VERSION_ANSI)).number("code", u64(code)).str("error", std::string(err == Err::Ok ? "" : error_code(err)));
         j.str("message", message).number("win32", res.win32);
         j.open("input", '[');
         for (const std::wstring& f : c.files) j.str(nullptr, full_path(f));
@@ -162,7 +166,10 @@ int run_auto(const Cli& c) {
         for (const u32 h : plan.dropped) j.str(nullptr, fourcc_text(h));
         j.close(']').close('}');
         j.text += "\n";
-        if (!write_report(report, j.text)) print(tr(L"No se pudo escribir el informe JSON.", L"The JSON report could not be written."), true);
+        if (!write_report(report, j.text)) {
+            print(tr(L"No se pudo escribir el informe JSON.", L"The JSON report could not be written."), true);
+            code = max_of(code, 1);
+        }
     }
     if (err != Err::Ok) { print(message, true); return 2; }
     print((c.dry_run ? std::wstring(tr(L"Se crearía: ", L"Would create: ")) : std::wstring()) + dest + L"  " +

@@ -251,8 +251,8 @@ void uia_detach(HWND h) {
     g_hwnd = nullptr;
 }
 
-void uia_focus_changed(HWND, UiaHost*, int id) {
-    if (!listening() || !g_host || !id) return;
+void uia_focus_changed(HWND h, UiaHost*, int id) {
+    if (!listening() || !g_host || !id || ::GetFocus() != h) return;  // no interrumpir a otra ventana
     Provider* p = new Provider(id);
     g.event(p, UIA_AutomationFocusChangedEventId);
     p->Release();
@@ -270,6 +270,22 @@ void uia_value_changed(HWND, UiaHost*, int id) {
     p->GetPropertyValue(UIA_NamePropertyId, &n);
     g.prop(p, UIA_NamePropertyId, a, n);
     VariantClear(&n);
+    p->Release();
+}
+
+void uia_state_changed(HWND, UiaHost*, int id) {
+    if (!listening() || !g_host) return;
+    Provider* p = new Provider(id);
+    const Widget* w = p->get();
+    if (w && w->kind == Kind::Check) {
+        VARIANT a, b;
+        VariantInit(&a);
+        b.vt = VT_I4;
+        b.lVal = w->checked ? ToggleState_On : ToggleState_Off;
+        g.prop(p, UIA_ToggleToggleStatePropertyId, a, b);
+    } else if (w && w->checked) {
+        g.event(p, UIA_SelectionItem_ElementSelectedEventId);
+    }
     p->Release();
 }
 
