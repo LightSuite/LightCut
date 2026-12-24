@@ -561,9 +561,12 @@ private:
         w_.end(o);
     }
 
-    struct Tally { u32 chunks = 0, entries = 0, count = 0, desc = 0; };
+    struct Tally {
+        u32 chunks = 0, entries = 0, count = 0, desc = 0;
+        std::vector<u8> stsc, stco;
+    };
 
-    // Al medir basta un solo recorrido para saber cuánto ocuparán las tablas de todas las pistas.
+    // Un solo recorrido basta para saber cuánto ocuparán las tablas de todas las pistas.
     void count_chunks() {
         tally_.resize(p_.tracks.size());
         ChunkIter it(p_, progress_);
@@ -578,14 +581,59 @@ private:
         w_.fail(it.err());
     }
 
+    static void push(std::vector<u8>& v, u32 x) {
+        u8 b[4];
+        wr32(b, x);
+        v.insert(v.end(), b, b + 4);
+    }
+
+    // Arma en memoria las tablas de ti y de las pistas siguientes que quepan: con muchas
+    // pistas evita recorrer todo dos veces por cada una. Lo que no cabe se escribe al vuelo.
+    void gather(u32 ti) {
+        for (u32 i = first_; i < last_; i++) tally_[i] = Tally{tally_[i].chunks, tally_[i].entries, 0, 0, {}, {}};
+        first_ = last_ = ti;
+        u64 room = 16u << 20;
+        for (; last_ < tally_.size(); last_++) {
+            Tally& t = tally_[last_];
+            const u64 a = u64(t.entries) * 12, b = u64(t.chunks) * (co64_ ? 8 : 4);
+            if (a + b > room) break;
+            room -= a + b;
+            t.stsc.reserve(size_t(a));
+            t.stco.reserve(size_t(b));
+            t.count = t.desc = 0;
+        }
+        if (first_ == last_) return;
+        ChunkIter it(p_, progress_);
+        std::vector<u32> chunk(tally_.size(), 0);
+        u32 track, count, desc;
+        u64 off;
+        while (it.next(track, count, desc, off)) {
+            if (track < first_ || track >= last_) continue;
+            Tally& t = tally_[track];
+            if (!chunk[track]++ || count != t.count || desc != t.desc) {
+                push(t.stsc, chunk[track]);
+                push(t.stsc, count);
+                push(t.stsc, desc);
+            }
+            t.count = count;
+            t.desc = desc;
+            if (co64_) push(t.stco, u32((base_ + off) >> 32));
+            push(t.stco, u32(base_ + off));
+        }
+        w_.fail(it.err());
+    }
+
     void chunks(u32 ti, u32 type) {
         const Emitter::Open o = w_.begin(type);
         w_.u32v(0);
         const size_t n = w_.defer();
-        if (w_.counting()) {
-            if (tally_.empty()) count_chunks();
-            const u32 k = type == cc("stsc") ? tally_[ti].entries : tally_[ti].chunks;
-            w_.bytes(nullptr, size_t(k) * (type == cc("stsc") ? 12 : type == cc("co64") ? 8 : 4));
+        if (tally_.empty()) count_chunks();
+        const bool map = type == cc("stsc");
+        const u32 k = map ? tally_[ti].entries : tally_[ti].chunks;
+        if (!w_.counting() && (ti < first_ || ti >= last_)) gather(ti);
+        if (w_.counting() || (ti >= first_ && ti < last_)) {
+            const std::vector<u8>& v = map ? tally_[ti].stsc : tally_[ti].stco;
+            w_.bytes(v.data(), w_.counting() ? size_t(k) * (map ? 12 : co64_ ? 8 : 4) : v.size());
             w_.resolve(n, k);
             w_.end(o);
             return;
@@ -621,6 +669,7 @@ private:
     const Movie& m0_;
     Source& s0_;
     std::vector<Tally> tally_;
+    u32 first_ = 0, last_ = 0;  // pistas con sus tablas en memoria
     bool co64_ = false;
     u64 base_ = 0;
 };
@@ -628,7 +677,9 @@ private:
 // Escribe (o mide) todo lo que va antes de los datos. Las tablas de trozos recorren todas las
 // pistas por cada pista, así que el tope de trabajo crece con la cantidad de pistas.
 Err write_header(const Plan& p, Emitter& w, bool co64, u64 data_base, Progress* progress) {
-    for (Movie* m : p.movies) m->src->cap(m->moov.size, 1 + 2 * p.tracks.size());
+    u64 index = 0;  // de todos: mezclar cuesta según las muestras de todos los archivos
+    for (Movie* m : p.movies) index += m->moov.size;
+    for (Movie* m : p.movies) m->src->cap(index, 1 + 2 * p.tracks.size());
     MovieWriter(p, w, progress).header(co64, data_base);
     for (Movie* m : p.movies) m->src->uncap();
     return w.err();

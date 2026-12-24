@@ -193,7 +193,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         } else if (screen_ == Screen::Edit && !job_ && scroll_.w > 0 && scroll_.has(x, y)) {
             drag_ = Drag::Scroll;
             drag_off_ = x;
-        } else if (screen_ == Screen::Edit && tl_hit_.has(x, y)) {
+        } else if (screen_ == Screen::Edit && !job_ && tl_hit_.has(x, y)) {
             drag_ = Drag::Head;
             player_.pause();
             drag_to(x);
