@@ -31,6 +31,8 @@ wait
 ff rot90.mp4         -display_rotation 90 -i "$D/h264_b.mp4" -c copy -metadata title="Prueba ñ" -metadata location="+48.8584+002.2945/" -metadata creation_time=2024-05-06T07:08:09Z &
 ff other_size.mp4    -f lavfi -i "testsrc2=size=640x360:rate=30:duration=4" -f lavfi -i "anoisesrc=d=4:r=48000" $X264 $AAC &
 ff fragmented.mp4    -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov &
+ff fragmented_obs.mp4 -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov+default_base_moof &
+ff fragmented_neg.mp4 -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets &
 ff clip.mkv          -i "$D/h264_b.mp4" -c copy &
 ff same_a.mp4        -i "$D/h264_b.mp4" -t 6 -c copy &
 ff same_b.mp4        -ss 6 -i "$D/h264_b.mp4" -c copy -video_track_timescale 30000 &

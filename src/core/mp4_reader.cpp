@@ -186,26 +186,47 @@ Err scan_track(Source& s, Track& t) {
     Cursor cur(s, t);
     Run r;
     u32 runs = 0;
-    bool first = true;
+    bool first = true, any_nonsync = false;
     t.marks.push_back(cur.state());
     for (;;) {
         const CursorState before = cur.state();
         if (!cur.next(r)) break;
         if (++runs % kRunsPerMark == 0) t.marks.push_back(before);
+        if (t.fragmented && r.count > kRunsPerMark) {
+            const CursorState after = cur.state();
+            const u32 start_i = after.frag_i - r.count;
+            for (u32 k = kRunsPerMark; k < r.count; k += kRunsPerMark) {
+                CursorState st = after;
+                st.i = r.index + k;
+                st.frag_i = start_i + k;
+                st.dts = r.dts + i64(k) * r.dur;
+                st.off = r.off + u64(k) * r.size;
+                st.bytes = after.bytes - u64(r.count - k) * r.size;
+                t.marks.push_back(st);
+            }
+        }
         if (first || r.cts < t.min_cts) t.min_cts = r.cts;
         if (first || r.cts > t.max_cts) t.max_cts = r.cts;
+        if (t.fragmented) {
+            if (!r.key) any_nonsync = true;
+            if (r.cts) t.frag_cts = true;
+        }
         first = false;
         t.end_pts = max_of(t.end_pts, r.pts() + i64(r.count) * r.dur);
         const u64 bytes = u64(r.count) * r.size;
         if (r.off > s.size || bytes > s.size - r.off) t.data_missing = true;
     }
     if (cur.err() != Err::Ok) return cur.err();
+    if (t.fragmented) {
+        t.has_stss = any_nonsync;
+        t.has_stps = false;
+    }
     t.duration = cur.state().dts;
     t.bytes = cur.state().bytes;
     return Err::Ok;
 }
 
-Err read_stbl(Source& s, Track& t, bool& inconsistent) {
+Err read_stbl(Source& s, Track& t, bool& inconsistent, bool fragmented) {
     Box stsd;
     bool has_size = false, has_off = false;
     BoxIter it(s, t.stbl.body(), t.stbl.end());
@@ -264,6 +285,16 @@ Err read_stbl(Source& s, Track& t, bool& inconsistent) {
     }
     if (it.err() != Err::Ok) return it.err();
     if (!stsd.size) return Err::Corrupt;
+    // En MP4 fragmentado las tablas del moov están vacías: las muestras vienen de los moof.
+    if (fragmented) {
+        t.stts = t.ctts = t.stss = t.stps = t.stsc = t.stco = t.stsz = Table{};
+        t.fixed_size = 0;
+        t.size_bits = 32;
+        t.has_stss = t.has_stps = false;
+        t.sdtp = 0;
+        t.groups.clear();
+        return read_codec(s, t, stsd);
+    }
     if (!has_size || !declared) return Err::Ok;  // pista vacía
     if (!has_off || !t.stts.n || !t.stsc.n) return Err::Corrupt;
     if (const Err e = read_codec(s, t, stsd); e != Err::Ok) return e;
@@ -301,7 +332,7 @@ Err check_dref(Source& s, const Box& minf) {
     return Err::Ok;
 }
 
-Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent) {
+Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent, bool fragmented) {
     t.trak = trak;
     Box tkhd, mdia, mdhd, hdlr, minf, edts, elst;
     u8 h[24];
@@ -324,7 +355,7 @@ Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent) {
     if (find_box(s, trak.body(), trak.end(), cc("edts"), edts) && find_box(s, edts.body(), edts.end(), cc("elst"), elst))
         if (const Err e = read_edits(s, elst, t.edits); e != Err::Ok) return e;
     if (t.edits.empty()) t.edits.push_back({0, kTimeMax, 0});
-    return read_stbl(s, t, inconsistent);
+    return read_stbl(s, t, inconsistent, fragmented);
 }
 
 Err scan_top(Source& s, Movie& m) {
@@ -345,11 +376,11 @@ Err scan_top(Source& s, Movie& m) {
         } else if (!b.size) {
             b.size = s.size - pos;
         }
-        if (b.type == cc("moof")) return Err::Fragmented;
         if (b.size < b.hdr) return m.moov.size ? Err::Ok : Err::Corrupt;
         if (b.size > s.size - pos) return m.moov.size ? Err::Ok : Err::NoIndex;  // archivo incompleto
         if (b.type == cc("ftyp") && !m.ftyp.size) m.ftyp = b;
-        if (b.type == cc("moov") && !m.moov.size) m.moov = b;
+        if (b.type == cc("moov") && !m.moov.size) { m.moov = b; m.index_bytes += b.size; }
+        if (b.type == cc("moof")) { m.moofs.push_back(b.off); m.index_bytes += b.size; }
         if (b.type == cc("uuid") && b.len() <= kMaxUuid && m.top_uuid.size() < 16) m.top_uuid.push_back(b);
         if (b.type == cc("meta") || b.type == cc("udta")) m.top_meta_lost = true;
         pos += b.size;
@@ -413,6 +444,8 @@ void Cursor::bind(Source& s, const Track& t) {
     t_ = &t;
     c_ = CursorState();
     err_ = Err::Ok;
+    fpart_ = 0xFFFFFFFFu;
+    ffirst_ = fhave_ = 0;
     stts_.bind(&s, t.stts, 8);
     ctts_.bind(&s, t.ctts, 8);
     stss_.bind(&s, t.stss, 4);
@@ -422,9 +455,105 @@ void Cursor::bind(Source& s, const Track& t) {
     stsz_.bind(&s, t.stsz, t.size_bits == 32 ? 4 : t.size_bits == 16 ? 2 : 1);
 }
 
+// Entrada `i` de un trun, por ventanas para no leer de a una muestra.
+const u8* Cursor::frag_at(const FragPart& q, u32 i, u32 width) {
+    if (fpart_ == c_.frag && i >= ffirst_ && i - ffirst_ < fhave_)
+        return fbuf_.data() + size_t(i - ffirst_) * width;
+    const u32 cap = max_of<u32>(1, 4096 / width);
+    const u32 n = min_of(cap, q.count - i);
+    if (!s_->spend(100 + u64(n) * width / 32)) { fail(Err::TooLarge); return nullptr; }
+    fbuf_.resize(size_t(n) * width);
+    if (!s_->read(q.entry + u64(i) * width, fbuf_.data(), size_t(n) * width)) { fail(Err::Read); return nullptr; }
+    fpart_ = c_.frag;
+    ffirst_ = i;
+    fhave_ = n;
+    return fbuf_.data();
+}
+
+bool Cursor::next_frag(Run& r, u32 max) {
+    const FragPart* q = nullptr;
+    for (;;) {
+        if (c_.frag >= t_->frags.size()) return fail(Err::Corrupt);
+        q = &t_->frags[c_.frag];
+        if (c_.frag_i < q->count) break;
+        c_.frag++;
+        c_.frag_i = 0;
+    }
+    if (c_.frag_i == 0) c_.off = q->data;
+    const u32 width = ((q->bits & 1) ? 4u : 0u) + ((q->bits & 2) ? 4u : 0u) + ((q->bits & 4) ? 4u : 0u) + ((q->bits & 8) ? 4u : 0u);
+    const auto decode = [&](const FragPart& p, u32 at, u32& dur, u32& size, i32& cts, u32& key) -> bool {
+        dur = p.dur;
+        size = p.size;
+        cts = 0;
+        u32 flags = p.flags;
+        if (at == 0 && p.has_first) flags = p.first_flags;
+        if (width) {
+            const u8* e = frag_at(p, at, width);
+            if (!e) return false;
+            u32 o = 0;
+            if (p.bits & 1) { dur = rd32(e + o); o += 4; }
+            if (p.bits & 2) { size = rd32(e + o); o += 4; }
+            if (p.bits & 4) { flags = rd32(e + o); o += 4; }
+            if (p.bits & 8) {
+                const i64 v = i64(i32(rd32(e + o))) + t_->frag_shift;
+                if (v < -0x7FFFFFFFll - 1 || v > 0x7FFFFFFFll) { fail(Err::Corrupt); return false; }
+                cts = i32(v);
+                o += 4;
+            }
+        }
+        key = (flags & 0x00010000u) ? 0u : 1u;
+        return true;
+    };
+    u32 dur = 0, size = 0, key = 0, n = 0;
+    i32 cts = 0;
+    const u32 lim = min_of(max, min_of(q->count - c_.frag_i, t_->count - c_.i));
+    if (!width) {
+        // Sin campos por muestra todas son iguales, salvo los flags de la primera.
+        const u32 fl = (c_.frag_i == 0 && q->has_first) ? q->first_flags : q->flags;
+        dur = q->dur;
+        size = q->size;
+        key = (fl & 0x00010000u) ? 0u : 1u;
+        n = lim;
+        if (c_.frag_i == 0 && q->has_first && lim > 1) {
+            const u32 rest = (q->flags & 0x00010000u) ? 0u : 1u;
+            if (rest != key) n = 1;
+        }
+    } else {
+        if (!decode(*q, c_.frag_i, dur, size, cts, key)) return false;
+        n = 1;
+        while (n < lim) {
+            u32 d2 = 0, s2 = 0, k2 = 0;
+            i32 c2 = 0;
+            if (!decode(*q, c_.frag_i + n, d2, s2, c2, k2)) return false;
+            if (d2 != dur || s2 != size || c2 != cts || k2 != key) break;
+            n++;
+        }
+    }
+    r.index = c_.i;
+    r.count = n;
+    r.dts = c_.dts;
+    r.dur = dur;
+    r.cts = cts;
+    r.off = c_.off;
+    r.size = size;
+    r.desc = q->desc;
+    r.key = u8(key);
+    r.new_chunk = c_.frag_i == 0;
+    const u64 ticks = u64(n) * dur, bytes = u64(n) * size;
+    if (ticks > u64(kTimeMax) || bytes > u64(kTimeMax)) return fail(Err::Corrupt);
+    c_.dts += i64(ticks);
+    c_.bytes += bytes;
+    c_.off += bytes;
+    c_.i += n;
+    c_.frag_i += n;
+    if (c_.dts > kTimeMax || c_.bytes > u64(kTimeMax) || c_.off > u64(kTimeMax)) return fail(Err::Corrupt);
+    return true;
+}
+
 bool Cursor::next(Run& r, u32 max) {
     if (err_ != Err::Ok || c_.i >= t_->count || !max) return false;
     if (!s_->spend(1)) return fail(Err::TooLarge);
+    if (t_->fragmented) return next_frag(r, max);
     const u8* p;
     r.new_chunk = !c_.left;
     if (!c_.left) {
@@ -582,14 +711,220 @@ i64 Movie::end_ticks() const {
     return end;
 }
 
+struct Trex {
+    u32 id = 0, desc = 1, dur = 0, size = 0, flags = 0;
+};
+
+static Err read_trex(Source& s, const Box& b, Trex& t) {
+    if (b.len() < 24) return Err::Corrupt;
+    u8 h[24];
+    if (!s.read(b.body(), h, 24)) return Err::Read;
+    t.id = rd32(h + 4);
+    t.desc = rd32(h + 8);
+    t.dur = rd32(h + 12);
+    t.size = rd32(h + 16);
+    t.flags = rd32(h + 20);
+    if (!t.id) return Err::Corrupt;
+    if (!t.desc) t.desc = 1;
+    return Err::Ok;
+}
+
+// Suma los tamaños de las muestras de un trun que los trae por entrada.
+static Err sum_trun_sizes(Source& s, u64 first, u32 count, u32 esize, u32 at, u64& out) {
+    if (!s.spend(u64(count) + 64)) return Err::TooLarge;
+    u8 buf[4096];
+    const u32 per = u32(sizeof buf) / esize;
+    out = 0;
+    for (u32 i = 0; i < count;) {
+        const u32 n = min_of<u32>(per, count - i);
+        if (!s.read(first + u64(i) * esize, buf, size_t(n) * esize)) return Err::Read;
+        for (u32 k = 0; k < n; k++) {
+            const u32 v = rd32(buf + size_t(k) * esize + at);
+            if (u64(v) > u64(kTimeMax) - out) return Err::TooLarge;
+            out += v;
+        }
+        i += n;
+    }
+    return Err::Ok;
+}
+
+static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
+    u64 total = 0;
+    for (const u64 moff : m.moofs) {
+        u8 mh[16];
+        if (!s.read(moff, mh, 8)) return Err::Read;
+        Box mb;
+        mb.off = moff;
+        mb.size = rd32(mh);
+        mb.type = rd32(mh + 4);
+        mb.hdr = 8;
+        if (mb.size == 1) {
+            if (!s.read(moff + 8, mh + 8, 8)) return Err::Read;
+            mb.size = rd64(mh + 8);
+            mb.hdr = 16;
+        }
+        if (mb.size < mb.hdr || mb.size > s.size - moff) return Err::Corrupt;
+        BoxIter it(s, mb.body(), mb.end());
+        Box b;
+        bool first_traf = true;
+        u64 prev_end = 0;
+        while (it.next(b)) {
+            if (b.type != cc("traf")) continue;
+            bool have_tfhd = false;
+            size_t ti = 0;
+            u64 base = 0, next_data = 0;
+            u32 def_dur = 0, def_size = 0, def_flags = 0, def_desc = 1;
+            BoxIter ci(s, b.body(), b.end());
+            Box c;
+            while (ci.next(c)) {
+                if (c.type == cc("tfhd")) {
+                    if (have_tfhd || c.len() < 8) return Err::Corrupt;
+                    u8 h[64];
+                    const u32 got = u32(min_of<u64>(c.len(), sizeof h));
+                    if (!s.read(c.body(), h, got)) return Err::Read;
+                    const u32 fl = rd32(h) & 0xFFFFFFu;
+                    const u32 id = rd32(h + 4);
+                    u32 pos = 8;
+                    u64 explicit_base = 0;
+                    if (fl & 1) {
+                        if (c.len() < pos + 8) return Err::Corrupt;
+                        explicit_base = rd64(h + pos);
+                        pos += 8;
+                    }
+                    def_desc = 1;
+                    def_dur = def_size = def_flags = 0;
+                    for (const Trex& x : trex)
+                        if (x.id == id) { def_desc = x.desc; def_dur = x.dur; def_size = x.size; def_flags = x.flags; break; }
+                    if (fl & 2) {
+                        if (c.len() < pos + 4) return Err::Corrupt;
+                        def_desc = rd32(h + pos);
+                        pos += 4;
+                    }
+                    if (fl & 8) {
+                        if (c.len() < pos + 4) return Err::Corrupt;
+                        def_dur = rd32(h + pos);
+                        pos += 4;
+                    }
+                    if (fl & 0x10) {
+                        if (c.len() < pos + 4) return Err::Corrupt;
+                        def_size = rd32(h + pos);
+                        pos += 4;
+                    }
+                    if (fl & 0x20) {
+                        if (c.len() < pos + 4) return Err::Corrupt;
+                        def_flags = rd32(h + pos);
+                        pos += 4;
+                    }
+                    if (!def_desc) def_desc = 1;
+                    ti = m.tracks.size();
+                    for (size_t k = 0; k < m.tracks.size(); k++)
+                        if (m.tracks[k].id == id) { ti = k; break; }
+                    if (ti >= m.tracks.size()) return Err::Corrupt;
+                    if (fl & 1) base = explicit_base;
+                    else if (fl & 0x20000) base = mb.off;
+                    else if (first_traf) base = mb.off;
+                    else base = prev_end;
+                    if (base > u64(kTimeMax)) return Err::Corrupt;
+                    next_data = base;
+                    have_tfhd = true;
+                } else if (c.type == cc("trun")) {
+                    if (!have_tfhd || c.len() < 8) return Err::Corrupt;
+                    u8 h[16];
+                    const u32 got = u32(min_of<u64>(c.len(), sizeof h));
+                    if (!s.read(c.body(), h, got)) return Err::Read;
+                    const u32 vf = rd32(h), fl = vf & 0xFFFFFFu;
+                    const u32 cnt = rd32(h + 4);
+                    u32 hdr = 8;
+                    i32 doff = 0;
+                    const bool has_off = (fl & 1) != 0;
+                    if (has_off) {
+                        if (c.len() < hdr + 4) return Err::Corrupt;
+                        doff = i32(rd32(h + hdr));
+                        hdr += 4;
+                    }
+                    const bool has_fsf = (fl & 4) != 0;
+                    u32 fsf = 0;
+                    if (has_fsf) {
+                        if (c.len() < hdr + 4) return Err::Corrupt;
+                        fsf = rd32(h + hdr);
+                        hdr += 4;
+                    }
+                    u32 bits = 0;
+                    if (fl & 0x100) bits |= 1;
+                    if (fl & 0x200) bits |= 2;
+                    if (fl & 0x400) bits |= 4;
+                    if (fl & 0x800) bits |= 8;
+                    const u32 esize = ((bits & 1) ? 4u : 0u) + ((bits & 2) ? 4u : 0u) + ((bits & 4) ? 4u : 0u) + ((bits & 8) ? 4u : 0u);
+                    if (u64(cnt) * esize > c.len() - hdr) return Err::Corrupt;
+                    if (u64(cnt) > u64(kMaxListed) - total) return Err::TooLarge;
+                    total += cnt;
+                    u64 data;
+                    if (has_off) {
+                        const __int128 x = __int128(base) + doff;
+                        if (x < 0 || x > kTimeMax) return Err::Corrupt;
+                        data = u64(x);
+                    } else {
+                        data = next_data;
+                    }
+                    u64 bytes = 0;
+                    if (bits & 2) {
+                        if (const Err e = sum_trun_sizes(s, c.body() + hdr, cnt, esize, (bits & 1) ? 4 : 0, bytes); e != Err::Ok) return e;
+                    } else {
+                        bytes = u64(def_size) * cnt;
+                        if (bytes > u64(kTimeMax)) return Err::TooLarge;
+                    }
+                    next_data = data > u64(kTimeMax) - bytes ? u64(kTimeMax) : data + bytes;
+                    if (cnt) {
+                        Track& t = m.tracks[ti];
+                        FragPart p;
+                        p.entry = c.body() + hdr;
+                        p.data = data;
+                        p.count = cnt;
+                        p.dur = def_dur;
+                        p.size = def_size;
+                        p.flags = def_flags;
+                        p.first_flags = fsf;
+                        p.has_first = has_fsf ? 1 : 0;
+                        p.desc = def_desc;
+                        p.bits = u8(bits);
+                        t.frags.push_back(p);
+                        t.count += cnt;
+                        t.fragmented = true;
+                    }
+                }
+            }
+            if (ci.err() != Err::Ok) return ci.err();
+            if (!have_tfhd) return Err::Corrupt;
+            prev_end = next_data;
+            first_traf = false;
+        }
+        if (it.err() != Err::Ok) return it.err();
+    }
+    return Err::Ok;
+}
+
 static Err read_index(Source& s, Movie& m) {
 
     BoxIter it(s, m.moov.body(), m.moov.end());
     Box b;
     std::vector<Box> traks;
+    std::vector<Trex> trex;
+    bool has_mvex = false;
     while (it.next(b)) {
         if (b.type == cc("mvhd") && !m.mvhd.size) m.mvhd = b;
-        if (b.type == cc("mvex")) return Err::Fragmented;
+        if (b.type == cc("mvex")) {
+            has_mvex = true;
+            BoxIter mi(s, b.body(), b.end());
+            Box c;
+            while (mi.next(c)) {
+                if (c.type != cc("trex")) continue;
+                if (trex.size() >= kMaxTracks) return Err::TooLarge;
+                Trex x;
+                if (const Err e = read_trex(s, c, x); e != Err::Ok) return e;
+                trex.push_back(x);
+            }
+            if (mi.err() != Err::Ok) return mi.err();
+        }
         if (b.type == cc("cmov")) return Err::CompressedIndex;
         if (b.type == cc("trak")) {
             if (traks.size() >= kMaxTracks) return Err::TooLarge;
@@ -606,13 +941,41 @@ static Err read_index(Source& s, Movie& m) {
     m.duration = h[0] ? rd64(h + 24) : rd32(h + 16);
     if (!m.timescale) return Err::Corrupt;
 
+    const bool fragmented = has_mvex || !m.moofs.empty();
     m.tracks.reserve(traks.size());
     for (const Box& tb : traks) {
         Track t;
-        if (const Err e = read_track(s, tb, t, m.inconsistent); e != Err::Ok) return e;
-        if (!t.count) { m.empty_tracks++; continue; }
+        if (const Err e = read_track(s, tb, t, m.inconsistent, fragmented); e != Err::Ok) return e;
+        if (!fragmented && !t.count) { m.empty_tracks++; continue; }
         m.tracks.push_back(static_cast<Track&&>(t));
     }
+    if (fragmented) {
+        if (!m.moofs.empty())
+            if (const Err e = parse_fragments(s, m, trex); e != Err::Ok) return e;
+        std::vector<Track> kept;
+        kept.reserve(m.tracks.size());
+        for (Track& t : m.tracks) {
+            if (t.frags.empty()) { m.empty_tracks++; continue; }
+            if (const Err e = scan_track(s, t); e != Err::Ok) return e;
+            if (!t.count) { m.empty_tracks++; continue; }
+            if (t.min_cts < 0) {
+                if (t.min_cts < -0x7FFFFFFF) return Err::Corrupt;
+                t.frag_shift = -t.min_cts;
+                t.marks.clear();
+                t.min_cts = t.max_cts = 0;
+                t.end_pts = 0;
+                t.bytes = 0;
+                t.duration = 0;
+                t.data_missing = false;
+                t.frag_cts = false;
+                t.has_stss = t.has_stps = false;
+                if (const Err e = scan_track(s, t); e != Err::Ok) return e;
+            }
+            kept.push_back(static_cast<Track&&>(t));
+        }
+        m.tracks.swap(kept);
+    }
+    std::vector<u64>().swap(m.moofs);
     for (int pass = 0; pass < 2 && m.video < 0; pass++)
         for (size_t i = 0; i < m.tracks.size() && m.video < 0; i++)
             if (m.tracks[i].is_video() && (pass || (m.tracks[i].enabled && m.tracks[i].count > 1))) m.video = int(i);
@@ -624,7 +987,7 @@ Err open_movie(Source& s, Movie& m) {
     m = Movie();
     m.src = &s;
     if (const Err e = scan_top(s, m); e != Err::Ok) return e;
-    s.cap(m.moov.size);
+    s.cap(m.index_bytes ? m.index_bytes : m.moov.size);
     const Err e = read_index(s, m);
     s.uncap();
     return e;

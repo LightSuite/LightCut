@@ -344,7 +344,7 @@ Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
         if (const Err e = bytes_between(*mv[q.src], s, q.a, q.b, t.bytes); e != Err::Ok) return e;
         t.samples += q.b - q.a;
         if (!s.fixed_size) listed += q.b - q.a;
-        if (s.ctts.n || q.cts_add) t.ctts = true;
+        if (s.ctts.n || s.frag_cts || q.cts_add) t.ctts = true;
         i32 low = s.min_cts;
         if (q.b - q.a == 1) {
             Run r;
@@ -995,7 +995,7 @@ static Err build_plan(const std::vector<Movie*>& movies, const std::vector<Segme
 }
 
 Err make_plan(const std::vector<Movie*>& movies, const std::vector<Segment>& segs, Options opt, Plan& p) {
-    for (Movie* m : movies) m->src->cap(m->moov.size);
+    for (Movie* m : movies) m->src->cap(m->index_bytes ? m->index_bytes : m->moov.size);
     const Err e = build_plan(movies, segs, opt, p);
     for (Movie* m : movies) m->src->uncap();
     return e;
@@ -1085,7 +1085,7 @@ static bool gather_keys(const Movie& m, std::vector<i64>& out, size_t max) {
 bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max) {
     out.clear();
     if (m.v().all_sync()) return false;
-    m.src->cap(m.moov.size);
+    m.src->cap(m.index_bytes ? m.index_bytes : m.moov.size);
     const bool ok = gather_keys(m, out, max);
     m.src->uncap();
     return ok;

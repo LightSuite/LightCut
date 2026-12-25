@@ -68,6 +68,17 @@ struct CursorState {
     u64 off = 0;
     i64 dts = 0;
     u64 bytes = 0;
+    u32 frag = 0, frag_i = 0;  // muestra dentro de FragPart en MP4 fragmentado
+};
+
+// Un trun de una pista fragmentada: cabecera ya validada y desplazamiento de sus entradas.
+struct FragPart {
+    u64 entry = 0;  // primera entrada del trun
+    u64 data = 0;   // primer byte de datos
+    u32 count = 0;
+    u32 dur = 0, size = 0, flags = 0, first_flags = 0, desc = 1;
+    u8 bits = 0;        // 1 duración, 2 tamaño, 4 flags, 8 tiempo de composición por muestra
+    u8 has_first = 0;
 };
 
 struct Track {
@@ -91,6 +102,9 @@ struct Track {
     i64 end_pts = 0;
     u64 bytes = 0;
     bool data_missing = false;  // alguna muestra apunta fuera del archivo
+    bool fragmented = false, frag_cts = false;
+    i32 frag_shift = 0;  // compensación para dejar los tiempos de composición sin negativos
+    std::vector<FragPart> frags;
     std::vector<CursorState> marks;
 
     bool is_video() const { return handler == cc("vide"); }
@@ -109,6 +123,8 @@ struct Movie {
     std::vector<Box> top_uuid;    // cajas uuid de nivel superior que se copian
     bool top_meta_lost = false;   // hay meta de nivel superior con posiciones absolutas
     bool inconsistent = false;    // las tablas no coinciden entre sí; se usa lo común
+    u64 index_bytes = 0;          // moov más moof: tamaño del índice que se recorre
+    std::vector<u64> moofs;       // desplazamientos de moof mientras se abre
 
     const Track& v() const { return tracks[size_t(video)]; }
     // Rango presentable del video, en ticks del video sobre el tiempo de película.
@@ -162,11 +178,15 @@ public:
     Err err() const { return err_; }
 private:
     bool fail(Err e) { err_ = e; return false; }
+    bool next_frag(Run& r, u32 max);
+    const u8* frag_at(const FragPart& q, u32 i, u32 width);
     Source* s_ = nullptr;
     const Track* t_ = nullptr;
     CursorState c_;
     Err err_ = Err::Ok;
     TableWindow stts_, ctts_, stss_, stps_, stsc_, stco_, stsz_;
+    std::vector<u8> fbuf_;
+    u32 fpart_ = 0xFFFFFFFFu, ffirst_ = 0, fhave_ = 0;
 };
 
 bool sample_at(Source& s, const Track& t, u32 index, Run& r);

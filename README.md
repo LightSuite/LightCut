@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">LightCut</h1>
 <p align="center">
-  <strong>Cut and join MP4, MOV and M4V videos without re-encoding.</strong><br>
+  <strong>Cut and join MP4, MOV and M4V videos without re-encoding, including fragmented MP4 such as OBS recordings.</strong><br>
   The quality stays untouched and it takes as long as copying the file. One portable 250 KB exe.
 </p>
 <p align="center">
@@ -118,10 +118,10 @@ Every change is checked by comparing each output frame with the original, measur
 | | |
 |---|---|
 | Windows | 10 22H2 and 11, 64-bit |
-| Containers | MP4, MOV and M4V |
+| Containers | MP4, MOV and M4V, including fragmented MP4 (such as OBS recordings) |
 | Video and audio | Any codec can be cut. The preview needs a codec that Windows can play |
 | HEVC | Cuts without extra software. To see the preview, Windows needs its HEVC extension from the Microsoft Store |
-| Not supported | MKV, AVI, fragmented or protected (DRM) MP4, effects and re-encoding |
+| Not supported | MKV, AVI, protected (DRM) MP4, effects and re-encoding |
 
 Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC. Real iPhone and Android recordings have not been tested yet: if one fails, please [open an issue](https://github.com/LightSuite/LightCut/issues/new/choose).
 

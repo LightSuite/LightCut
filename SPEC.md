@@ -90,7 +90,8 @@ Consecuencias en LightCut:
 
 | Caso | Comportamiento |
 |---|---|
-| MKV, AVI, MP4 fragmentado, cifrado | Mensaje claro, sin abrir |
+| MKV, AVI, cifrado | Mensaje claro, sin abrir |
+| MP4 fragmentado (OBS) | Se leen los `moof`/`traf`/`trun`; el corte se escribe como MP4 normal con tablas |
 | Códec que Windows no reproduce (HEVC sin extensión) | Se corta por tiempo; se explica cómo habilitarlo |
 | Sin audio, varios audios, subtítulos, código de tiempo | Se conservan; lo que no se puede, se avisa |
 | Unir con códec, resolución, configuración u orientación distinta | Se explica qué difiere y en qué archivo |

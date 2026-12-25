@@ -128,7 +128,8 @@ def check(name, args, expect_code=(0, 1), audio_tracks=None):
 def main():
     jobs = []
     good = ["h264_b.mp4", "h264_nob.mp4", "h264_open.mp4", "hevc_closed.mp4", "hevc_open.mp4", "av1.mp4", "vfr.mp4",
-            "two_audio.mp4", "no_audio.mp4", "opus.mp4", "pcm.mov", "prores.mov", "ntsc.mp4", "long_gop.mp4", "subs.mp4", "rot90.mp4"]
+            "two_audio.mp4", "no_audio.mp4", "opus.mp4", "pcm.mov", "prores.mov", "ntsc.mp4", "long_gop.mp4", "subs.mp4", "rot90.mp4",
+            "fragmented.mp4", "fragmented_obs.mp4", "fragmented_neg.mp4"]
     good = [f for f in good if os.path.exists(os.path.join(MEDIA, f))] + sorted(f for f in os.listdir(MEDIA) if f.startswith("cam_") and "_cap" not in f)  # make_camera.py
     ranges = [("0", "3.2"), ("2.5", "7.3"), ("4.97", "5.6"), ("7.01", "11.9"), ("0.5", "0.53"), ("9.3", "60")]
     p = lambda f: os.path.join(MEDIA, f)
@@ -148,7 +149,7 @@ def main():
     # exige dos ediciones, y FFmpeg desplaza la segunda. Desde un fotograma visible, no.
     jobs.append(("unir escalas distintas", [p("same_a.mp4"), p("same_b.mp4"), "--in", "1.5", "--out", "5.5"], (0, 1)))
     jobs.append(("unir con cortes", [p("same_a.mp4"), "--in", "1", "--out", "3.3", p("same_b.mp4"), "--in", "2.2", "--out", "5"], (0, 1)))
-    for f in ("fragmented.mp4", "clip.mkv"):
+    for f in ("clip.mkv",):
         jobs.append((f"{f} se rechaza", [p(f), "--in", "1", "--out", "2"], (2,)))
     jobs.append(("unir tamaños distintos se rechaza", [p("h264_b.mp4"), p("other_size.mp4")], (2,)))
     jobs.append(("orientación distinta se rechaza", [p("h264_b.mp4"), p("rot90.mp4")], (2,)))

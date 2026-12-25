@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Corta y une videos MP4, MOV y M4V **sin recodificar**: la calidad no cambia y tarda lo mismo que copiar el archivo.
+Corta y une videos MP4, MOV y M4V **sin recodificar**, incluidos los MP4 fragmentados (como las grabaciones de OBS): la calidad no cambia y tarda lo mismo que copiar el archivo.
 Un solo .exe portable para Windows 10 22H2 y 11 de 64 bits. Sin instalación, red, telemetría ni permisos de administrador.
 
 ![LightCut](docs/screenshots/main-window-es.png)
@@ -53,7 +53,7 @@ Devuelve 0 si salió bien, 1 si hay avisos y 2 si hubo un error.
 
 ## Límites de la versión 0.1
 
-No admite MKV, AVI ni MP4 fragmentado, y no aplica efectos ni recodifica. Para ver videos HEVC, Windows necesita la
+No admite MKV ni AVI, y no aplica efectos ni recodifica. Para ver videos HEVC, Windows necesita la
 extensión de Microsoft Store; sin ella se pueden cortar igual, guiándose por el tiempo.
 
 ## Compilar

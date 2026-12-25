@@ -94,9 +94,12 @@ static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, 
 static void mutate(std::vector<u8>& v, Rng& r) {
     static const u32 odd[] = {0, 1, 2, 7, 8, 9, 15, 16, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x10000, 0xFFFF, 0x01000000, 100000};
     // La mayoría de los cambios cae en el índice, que es donde está el riesgo.
-    size_t lo = 0, hi = v.size();
+    size_t lo = 0, hi = v.size(), moff = 0, mlen = 0;
     for (size_t i = 4; i + 4 < v.size() && i < v.size(); i++)
         if (!memcmp(&v[i], "moov", 4)) { lo = i - 4; hi = min_of(v.size(), lo + rd32(&v[lo])); break; }
+    for (size_t i = 4; i + 4 < v.size(); i++)
+        if (!memcmp(&v[i], "moof", 4)) { moff = i - 4; mlen = min_of<size_t>(v.size() - moff, rd32(&v[moff])); break; }
+    if (moff && r.below(2) == 0) { lo = moff; hi = moff + mlen; }
     if (r.below(8) == 0) { lo = 0; hi = v.size(); }
     if (hi <= lo + 8) return;
     for (u32 k = 0, n = 1 + r.below(6); k < n; k++) {
@@ -110,7 +113,7 @@ static void mutate(std::vector<u8>& v, Rng& r) {
         case 5: { const size_t from = lo + r.below(hi - lo - 4), len = min_of<size_t>(1 + r.below(64), min_of(hi - at, hi - from)); memmove(&v[at], &v[from], len); break; }
         case 6: if (r.below(4) == 0) { v.resize(at + 4); return; } break;
         case 7: {  // dañar una caja conocida: tamaño, tipo o cantidad de entradas
-            static const char* const kinds[] = {"mvhd", "tkhd", "mdhd", "hdlr", "elst", "stsd", "stts", "ctts", "stss", "stsc", "stsz", "stco", "avcC", "hvcC", "esds", "dref", "sbgp", "trak", "stbl"};
+            static const char* const kinds[] = {"mvhd", "tkhd", "mdhd", "hdlr", "elst", "stsd", "stts", "ctts", "stss", "stsc", "stsz", "stco", "avcC", "hvcC", "esds", "dref", "sbgp", "trak", "stbl", "moof", "traf", "tfhd", "trun", "tfdt", "trex", "mvex"};
             const char* want = kinds[r.below(sizeof kinds / sizeof *kinds)];
             for (size_t i = lo + 4 + r.below((hi - lo) / 2); i + 16 < hi; i++) {
                 if (memcmp(&v[i], want, 4)) continue;

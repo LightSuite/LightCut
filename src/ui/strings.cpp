@@ -12,7 +12,7 @@ const wchar_t* error_text(Err e) {
     case Err::NotMp4: return tr(L"Este archivo no es MP4, MOV ni M4V. MKV y AVI todavía no se admiten.", L"This file is not MP4, MOV or M4V. MKV and AVI are not supported yet.");
     case Err::NoIndex: return tr(L"El video está incompleto: le falta el índice. Suele pasar si la grabación o la copia se interrumpió.", L"The video is incomplete: its index is missing. This usually means the recording or copy was interrupted.");
     case Err::Corrupt: return tr(L"El índice del video está dañado y no se puede cortar con seguridad.", L"The video index is damaged, so it cannot be cut safely.");
-    case Err::Fragmented: return tr(L"Es un MP4 fragmentado y todavía no se admite. Si lo grabaste con OBS, usa Archivo > Convertir grabaciones.", L"This is a fragmented MP4, which is not supported yet. If you recorded it with OBS, use File > Remux Recordings.");
+    case Err::Fragmented: return tr(L"El MP4 fragmentado está dañado o no tiene muestras que se puedan leer.", L"This fragmented MP4 is damaged or has no readable samples.");
     case Err::Encrypted: return tr(L"El video está protegido y no se puede cortar.", L"The video is protected and cannot be cut.");
     case Err::External: return tr(L"El video guarda sus datos en otro archivo y no se puede cortar.", L"The video keeps its data in another file, so it cannot be cut.");
     case Err::CompressedIndex: return tr(L"El video usa un índice comprimido antiguo que no se admite.", L"The video uses an old compressed index that is not supported.");

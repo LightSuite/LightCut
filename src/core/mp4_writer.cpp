@@ -295,7 +295,8 @@ private:
             else if (b.type == cc("trak")) {
                 for (size_t i = 0; i < p_.tracks.size(); i++)
                     if (m0_.tracks[p_.tracks[i].tmpl].trak.off == b.off) trak(u32(i));
-            } else if (b.type != cc("free") && b.type != cc("skip") && !p_.opt.strip) w_.copy(s0_, b.off, b.size);
+            } else if (b.type == cc("mvex") || b.type == cc("free") || b.type == cc("skip")) {
+            } else if (!p_.opt.strip) w_.copy(s0_, b.off, b.size);
         }
         w_.end(o);
     }
@@ -678,7 +679,7 @@ private:
 // pistas por cada pista, así que el tope de trabajo crece con la cantidad de pistas.
 Err write_header(const Plan& p, Emitter& w, bool co64, u64 data_base, Progress* progress) {
     u64 index = 0;  // de todos: mezclar cuesta según las muestras de todos los archivos
-    for (Movie* m : p.movies) index += m->moov.size;
+    for (Movie* m : p.movies) index += m->index_bytes ? m->index_bytes : m->moov.size;
     for (Movie* m : p.movies) m->src->cap(index, 1 + 2 * p.tracks.size());
     MovieWriter(p, w, progress).header(co64, data_base);
     for (Movie* m : p.movies) m->src->uncap();

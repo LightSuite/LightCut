@@ -85,6 +85,28 @@ struct CancelAt final : Progress {
     bool step(u64, u64) override { return false; }
 };
 
+static void test_fragmented() {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"lightcut-frag-" + format_number(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring out = dir + L"\\corte.mp4";
+    {
+        FileSource s;
+        Movie m;
+        CHECK(s.open(L"src\\tests\\seeds\\frag.mp4") == Err::Ok && open_movie(s, m) == Err::Ok);
+        CHECK(m.tracks.size() == 2 && m.v().fragmented && m.v().count > 0);
+        const FileSource* src[] = {&s};
+        Plan p;
+        CHECK(make_plan({&m}, {{0, 0.7, 1.5}}, {false, false}, p) == Err::Ok);
+        CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Ok);
+        CHECK(make_plan({&m}, {{0, 0, 1}, {0, 0, 1}}, {false, false}, p) == Err::Ok);
+        CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Exists);
+    }
+    DeleteFileW(out.c_str());
+    CHECK(RemoveDirectoryW(dir.c_str()));
+}
+
 static void test_export() {
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -216,6 +238,7 @@ int main() {
     test_cli();
     test_damaged();
     test_slow();
+    test_fragmented();
     test_export();
     printf("%d comprobaciones, %d fallas\n", g_count, g_fail);
     puts(g_fail ? "TEST_FAIL" : "TEST_OK");
