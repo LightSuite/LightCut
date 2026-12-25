@@ -88,6 +88,7 @@ struct Plan {
     u32 warnings = 0;
     std::vector<u32> dropped;  // handler de cada pista que no se conserva, o su formato si no dura nada
     JoinDiff diff;
+    bool in_place = false;     // las tablas apuntan a los datos donde están en el original
     double seconds() const { return mts ? double(movie_dur) / mts : 0; }
 };
 
@@ -104,9 +105,13 @@ struct FrameNav {
     static i64 frame_end(const Movie& m, i64 t);           // final del fotograma visible en t
     // Segundos que hay que restar al tiempo de película t para obtener el de Media Foundation,
     // que ignora la lista de edición si tiene una entrada y descarta los huecos si tiene más.
-    // En los archivos fragmentados solo descarta los huecos.
+    // Un fragmentado se le muestra con el índice de preview_header.
     static double mf_shift(const Movie& m, i64 t);
 };
+
+// Cuánto se retrasa cada pista en la vista previa de un fragmentado, en sus ticks: lo justo para
+// que ninguna empiece antes de 0 y sigan a tiempo entre sí sin usar la lista de edición.
+i64 preview_delay(const Movie& m, const Track& t);
 
 // Tiempos de los fotogramas clave en orden de decodificación; hasta max.
 bool collect_keys(const Movie& m, std::vector<i64>& out, size_t max);

@@ -47,6 +47,10 @@ ff fragmented_moov.mp4       -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe 
 TFDT="-c copy -copyts -avoid_negative_ts disabled -movflags frag_keyframe+empty_moov+default_base_moof+frag_discont"
 ff fragmented_tfdt_audio.mp4 -i "$D/h264_b.mp4" -itsoffset 0.3 -i "$D/h264_b.mp4" -map 0:v -map 1:a $TFDT &
 ff fragmented_tfdt_video.mp4 -itsoffset 0.3 -i "$D/h264_b.mp4" -i "$D/h264_b.mp4" -map 0:v -map 1:a $TFDT &
+ff frag_live.mp4     -i "$D/h264_b.mp4" -output_ts_offset 5000 -c copy -movflags frag_keyframe+empty_moov+default_base_moof+frag_discont &
+ff frag_every.mp4    -i "$D/h264_b.mp4" -c copy -movflags frag_every_frame+empty_moov+default_base_moof &
+ff frag_dash.mp4     -i "$D/h264_b.mp4" -map 0:v -c copy -movflags frag_keyframe+dash+empty_moov+default_base_moof+global_sidx &
+ff frag_one.mp4      -i "$D/h264_b.mp4" -t 0.9 -c copy -movflags frag_keyframe &  # declara fragmentos y no trae ninguno
 ff clip.mkv          -i "$D/h264_b.mp4" -c copy &
 ff same_a.mp4        -i "$D/h264_b.mp4" -t 6 -c copy &
 ff same_b.mp4        -ss 6 -i "$D/h264_b.mp4" -c copy -video_track_timescale 30000 &

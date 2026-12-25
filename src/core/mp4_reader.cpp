@@ -366,6 +366,7 @@ Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent, bool fr
 
 Err scan_top(Source& s, Movie& m) {
     u64 pos = 0;
+    u32 last = 0;
     for (u32 k = 0; k < kMaxTopBoxes && s.size - pos >= 8; k++) {
         u8 h[16];
         if (!s.read(pos, h, 8)) return Err::Read;
@@ -392,8 +393,10 @@ Err scan_top(Source& s, Movie& m) {
         if (b.type == cc("uuid") && b.len() <= kMaxUuid && m.top_uuid.size() < 16) m.top_uuid.push_back(b);
         if (b.type == cc("meta") || b.type == cc("udta")) m.top_meta_lost = true;
         pos += b.size;
+        last = b.type;
         if (k + 1 == kMaxTopBoxes && !m.moofs.empty()) return Err::TooLarge;  // sin callar los fragmentos que siguen
     }
+    m.cut_short = last == cc("moof");  // sin los datos que anuncia
     return m.moov.size ? Err::Ok : Err::NoIndex;
 }
 

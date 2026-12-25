@@ -433,7 +433,9 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     replan();
     refresh();
     UpdateWindow(h_);  // la línea de tiempo aparece antes de cargar el reproductor
-    player_.open(video_, h_, kMsgPlayer, doc_->path.c_str());
+    std::vector<u8> head;
+    const bool shows = !mov().v().fragmented || preview_header(doc_->movie, head) == Err::Ok;
+    player_.open(video_, h_, kMsgPlayer, shows ? doc_->path.c_str() : L"", static_cast<std::vector<u8>&&>(head));
     go(pos_);  // puede haber una parte oculta antes del comienzo
     place_video();
     refresh();

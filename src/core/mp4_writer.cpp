@@ -125,19 +125,19 @@ private:
 // Agrupa las muestras en trozos de salida.
 class ChunkIter {
 public:
-    ChunkIter(const Plan& p, Progress* progress) : m_(p, progress), n_(p.tracks.size()) { have_ = m_.next(track_, run_); }
+    ChunkIter(const Plan& p, Progress* progress) : m_(p, progress), n_(p.tracks.size()), in_place_(p.in_place) { have_ = m_.next(track_, run_); }
     // Trozo: pista, muestras, descripción y desplazamiento relativo al inicio de los datos.
     bool next(u32& track, u32& count, u32& desc, u64& off) {
         if (!have_) return false;
         track = track_;
         desc = run_.desc;
-        off = pos_;
+        off = in_place_ ? run_.off : pos_;
         u64 bytes = 0, samples = 0;
         do {
             samples += run_.count;
             bytes += u64(run_.count) * run_.size;
             have_ = m_.next(track_, run_);
-        } while (have_ && track_ == track && run_.desc == desc && samples + run_.count <= 0x7FFFFFFF &&
+        } while (have_ && track_ == track && run_.desc == desc && (!in_place_ || run_.off == off + bytes) && samples + run_.count <= 0x7FFFFFFF &&
                  (n_ == 1 ? bytes < (1u << 20) : !run_.new_chunk || bytes < (1u << 20)));
         count = u32(samples);
         pos_ += bytes;
@@ -147,6 +147,7 @@ public:
 private:
     Merger m_;
     size_t n_;
+    bool in_place_;
     u32 track_ = 0;
     OutRun run_;
     bool have_ = false;
@@ -310,7 +311,7 @@ private:
         bool head = false, body = false;
         while (it.next(b)) {
             switch (b.type) {
-            case cc("tkhd"): if (!head) { timed(b, b.type, 0, t.movie_dur, true); edts(t); head = true; } break;
+            case cc("tkhd"): if (!head) { timed(b, b.type, 0, t.movie_dur, true); if (!t.edits.empty()) edts(t); head = true; } break;
             case cc("edts"): case cc("free"): case cc("skip"): break;
             case cc("tref"): tref(b); break;
             case cc("mdia"): if (!body) mdia(b, ti); body = true; break;
@@ -688,7 +689,7 @@ Err write_header(const Plan& p, Emitter& w, bool co64, u64 data_base, Progress* 
 
 Err measure_into(const Plan& p, Emitter& w, WriteResult& r, bool& co64, Progress* progress) {
     if (p.tracks.empty()) return Err::EmptyRange;
-    co64 = p.data > 0xF0000000ull;
+    co64 = p.in_place || p.data > 0xF0000000ull;  // en su sitio, una muestra dañada puede apuntar a cualquier parte
     for (int k = 0; k < 2; k++) {
         w.start(nullptr);
         if (const Err e = write_header(p, w, co64, 0, progress); e != Err::Ok) return e;
@@ -706,6 +707,61 @@ Err measure(const Plan& p, WriteResult& r, Progress* progress) {
     Emitter w;
     bool co64;
     return measure_into(p, w, r, co64, progress);
+}
+
+Err preview_header(Movie& m, std::vector<u8>& head) {
+    struct Buffer final : Sink {
+        u8* p;
+        size_t n;
+        bool reserve(u8*& q, size_t& cap) override { q = p; cap = n; return n > 0; }
+        bool commit(size_t k) override { p += k; n -= k; return true; }
+    } out;
+    Plan p;
+    p.movies = {&m};
+    p.opt.strip = p.in_place = true;
+    p.mts = m.timescale;
+    p.data = m.src->size;
+    for (size_t i = 0; i < m.tracks.size(); i++) {
+        const Track& s = m.tracks[i];
+        if (int(i) != m.video && !s.is_audio()) continue;
+        Run r;
+        OutTrack t;
+        t.tmpl = u32(i);
+        const i64 delay = preview_delay(m, s);
+        Piece q;
+        q.track = u32(i);
+        if (s.is_audio() && delay && s.count > 1) {  // el sonido espera alargando su primera muestra
+            if (!sample_at(*m.src, s, 0, r)) return Err::Corrupt;
+            if (delay > 0xFFFFFFFFll - i64(r.dur)) return Err::TooLarge;
+            q.b = 1;
+            q.last_dur = u32(r.dur + delay);
+            t.pieces.push_back(q);
+            q.a = 1;
+        }
+        if (!sample_at(*m.src, s, s.count - 1, r)) return Err::Corrupt;
+        q.b = s.count;
+        q.last_dur = r.dur;
+        if (s.is_video()) q.cts_add = delay;
+        t.pieces.push_back(q);
+        t.samples = s.count;
+        t.ctts = s.is_video();
+        t.media_dur = max_of(s.duration, s.end_pts) - s.first_dts + delay;  // hasta aquí deja moverse Windows
+        t.movie_dur = rescale(t.media_dur, p.mts, s.timescale);
+        p.movie_dur = max_of(p.movie_dur, t.movie_dur);
+        p.tracks.push_back(static_cast<OutTrack&&>(t));
+    }
+    Emitter w;
+    bool co64;
+    WriteResult r;
+    if (const Err e = measure_into(p, w, r, co64, nullptr); e != Err::Ok) return e;
+    if (r.data_off > m.index_bytes * 4 + (16u << 20)) return Err::TooLarge;  // pocas entradas que declaran millones de muestras
+    head.resize(size_t(r.data_off));
+    out.p = head.data();
+    out.n = head.size();
+    w.start(&out);
+    if (const Err e = write_header(p, w, co64, r.data_off, nullptr); e != Err::Ok) return e;
+    w.flush();
+    return w.err() != Err::Ok ? w.err() : w.pos() == r.data_off ? Err::Ok : Err::Internal;
 }
 
 Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {

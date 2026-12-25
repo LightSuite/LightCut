@@ -127,6 +127,9 @@ static void test_fragmented() {
         Plan p;
         open(L"src\\tests\\seeds\\frag_moov.mp4", s, m, p);
         CHECK(m.v().listed == 20 && m.v().count == 60 && p.tracks[0].samples == 60);
+        // Para la vista previa, las mismas muestras y en el mismo lugar del archivo.
+        std::vector<u8> head;
+        CHECK(preview_header(m, head) == Err::Ok && head.size() > 100 && !memcmp(&head[4], "ftyp", 4) && !memcmp(&head[head.size() - 4], "mdat", 4));
     }
     {  // el retraso solo está en tfdt, y hay tiempos de composición negativos
         FileSource s;
@@ -136,6 +139,9 @@ static void test_fragmented() {
         Run r;
         CHECK(m.v().count == 60 && m.v().min_cts == 0 && sample_at(s, m.v(), 0, r) && r.pts() == 0);
         CHECK(m.tracks[1].first_dts == 48000 * 3 / 10 - 1024);
+        CHECK(preview_delay(m, m.v()) == 0);
+        const i64 gap = preview_delay(m, m.tracks[1]) - (m.tracks[1].first_dts - rescale(m.v().first_dts, 48000, m.v().timescale));
+        CHECK(gap >= -1 && gap <= 1);
     }
     {  // una grabación interrumpida
         const std::wstring part = dir + L"\\cortada.mp4";

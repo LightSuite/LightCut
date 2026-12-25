@@ -93,6 +93,7 @@ Consecuencias en LightCut:
 | MKV, AVI, cifrado | Mensaje claro, sin abrir |
 | MP4 fragmentado (OBS) | Se leen las muestras del `moov`, si las hay, y después los `moof`/`traf`/`trun`; el corte se escribe como MP4 normal con tablas |
 | Tiempos de los fragmentos | Los da `tfdt`: si hay un hueco, la muestra anterior dura más. Si un fragmento dice empezar antes que la última muestra ya leída, se ignora su hora y se avisa |
+| Vista previa de un fragmentado | Windows no llega al último fragmento ni pasa de lo que trae el `moov`. Se le entrega un índice normal hecho en memoria, seguido del archivo original, sin copiar nada a disco |
 | Grabación fragmentada interrumpida | Se usa lo que llegó a guardarse y se avisa |
 | Códec que Windows no reproduce (HEVC sin extensión) | Se corta por tiempo; se explica cómo habilitarlo |
 | Sin audio, varios audios, subtítulos, código de tiempo | Se conservan; lo que no se puede, se avisa |

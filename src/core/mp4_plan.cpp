@@ -1010,8 +1010,26 @@ Err can_join(Movie& a, Movie& b, JoinDiff& d) {
     return e;
 }
 
+i64 preview_delay(const Movie& m, const Track& t) {
+    // Se calcula en partes de tick: hay videos con escalas de 30 por segundo.
+    const u32 parts = max_of(1u, 1000000 / m.v().timescale), ts = m.v().timescale * parts;
+    const auto starts = [&](const Track& x) {  // cuándo se decodifica su primera muestra
+        for (const Edit& e : x.edits)
+            if (e.media >= 0) return rescale(e.start, ts, m.timescale) + rescale(x.first_dts - e.media, ts, x.timescale);
+        return i64(0);
+    };
+    const i64 video = starts(m.v());
+    i64 delay = -i64(m.v().min_cts) * parts;
+    for (const Track& x : m.tracks)
+        if (x.is_audio()) delay = max_of(delay, video - starts(x));
+    delay = (delay > 0 ? delay + parts - 1 : delay) / parts;  // el video se mueve en ticks enteros
+    if (&t == &m.v()) return delay;
+    return rescale(delay * parts - video + starts(t), t.timescale, ts);
+}
+
 double FrameNav::mf_shift(const Movie& m, i64 t) {
-    if (m.v().edits.size() == 1 && !m.v().fragmented) return m.seconds(map_video(m, t).toff);
+    if (m.v().fragmented) return m.seconds(map_video(m, t).toff + m.v().first_dts - preview_delay(m, m.v()));
+    if (m.v().edits.size() == 1) return m.seconds(map_video(m, t).toff);
     double empty = 0;
     for (const Edit& e : m.v().edits)
         if (e.media < 0 && rescale(e.start, m.v().timescale, m.timescale) < t) empty += double(e.dur) / m.timescale;

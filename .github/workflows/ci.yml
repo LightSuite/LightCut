@@ -61,6 +61,10 @@ jobs:
         run: |
           bash src/tests/make_media.sh media
           python src/tests/verify_cuts.py build/LightCut.exe media "" ${{ matrix.parte }}/4
+      - name: Verificar MP4 fragmentados
+        if: matrix.parte == 2
+        shell: msys2 {0}
+        run: python src/tests/verify_frag.py build/LightCut.exe media
       - name: Verificar archivos como los de iPhone, Android y GoPro
         if: matrix.parte == 1
         shell: msys2 {0}

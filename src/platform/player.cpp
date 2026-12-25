@@ -1,5 +1,6 @@
 #include <initguid.h>
 #include "player.h"
+#include "file.h"
 #include <d3d10.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -20,6 +21,7 @@ struct Api {
     HRESULT(WINAPI* shutdown)();
     HRESULT(WINAPI* attributes)(IMFAttributes**, UINT32);
     HRESULT(WINAPI* file)(MF_FILE_ACCESSMODE, MF_FILE_OPENMODE, MF_FILE_FLAGS, LPCWSTR, IMFByteStream**);
+    HRESULT(WINAPI* stream)(IStream*, IMFByteStream**);
     HRESULT(WINAPI* dxgi)(UINT*, IMFDXGIDeviceManager**);
     decltype(&D3D11CreateDevice) device;
 } g_api;
@@ -52,6 +54,61 @@ struct Notify final : IMFMediaEngineNotify {
     virtual ~Notify() = default;
 };
 
+// Un índice en memoria seguido del archivo. Media Foundation lee desde sus propios hilos.
+struct Joined final : IStream {
+    LONG refs = 1;
+    SRWLOCK lock = SRWLOCK_INIT;
+    FileSource file;
+    std::vector<u8> head;
+    u64 pos = 0;
+    u64 size() const { return head.size() + file.size; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (id == IID_IUnknown || id == IID_ISequentialStream || id == IID_IStream) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ULONG(InterlockedIncrement(&refs)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const LONG n = InterlockedDecrement(&refs);
+        if (!n) delete this;
+        return ULONG(n);
+    }
+    HRESULT STDMETHODCALLTYPE Read(void* out, ULONG n, ULONG* got) override {
+        AcquireSRWLockExclusive(&lock);
+        const ULONG want = ULONG(min_of<u64>(n, pos < size() ? size() - pos : 0));
+        const ULONG a = ULONG(min_of<u64>(want, pos < head.size() ? head.size() - pos : 0));
+        if (a) memcpy(out, head.data() + pos, a);
+        const bool ok = want == a || file.read(pos + a - head.size(), static_cast<u8*>(out) + a, want - a);
+        if (ok) pos += want;
+        ReleaseSRWLockExclusive(&lock);
+        if (got) *got = ok ? want : 0;
+        return !ok ? STG_E_READFAULT : want == n ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER to, DWORD from, ULARGE_INTEGER* at) override {
+        AcquireSRWLockExclusive(&lock);
+        const i64 v = to.QuadPart + (from == STREAM_SEEK_CUR ? i64(pos) : from == STREAM_SEEK_END ? i64(size()) : 0);
+        if (v >= 0) pos = u64(v);
+        if (at) at->QuadPart = pos;
+        ReleaseSRWLockExclusive(&lock);
+        return v < 0 ? STG_E_INVALIDFUNCTION : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* st, DWORD) override {
+        *st = {};
+        st->type = STGTY_STREAM;
+        st->cbSize.QuadPart = size();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
+    virtual ~Joined() = default;
+};
+
 template <class T> void drop(T*& p) {
     if (p) p->Release();
     p = nullptr;
@@ -73,7 +130,8 @@ DWORD WINAPI Player::start_thread(void* self) {
 bool Player::start_mf() {
     const HMODULE plat = system_dll(L"mfplat.dll");
     if (!bind(plat, "MFStartup", g_api.startup) || !bind(plat, "MFShutdown", g_api.shutdown) ||
-        !bind(plat, "MFCreateAttributes", g_api.attributes) || !bind(plat, "MFCreateFile", g_api.file))
+        !bind(plat, "MFCreateAttributes", g_api.attributes) || !bind(plat, "MFCreateFile", g_api.file) ||
+        !bind(plat, "MFCreateMFByteStreamOnStream", g_api.stream))
         return false;  // ediciones N de Windows sin el paquete multimedia
     if (FAILED(g_api.startup(MF_VERSION, MFSTARTUP_LITE))) return false;
     create_device();
@@ -101,12 +159,13 @@ void Player::create_device() {
     manager_ = mgr;
 }
 
-bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path) {
+bool Player::open(HWND video, HWND notify, UINT msg, const wchar_t* path, std::vector<u8>&& head) {
     close();
     video_ = video;
     notify_ = notify;
     msg_ = msg;
     path_ = path;
+    head_.swap(head);
     state_ = PlayerState::Loading;
     if (mf_ok_ && !thread_) return create();
     if (!thread_) thread_ = CreateThread(nullptr, 0, start_thread, this, 0, nullptr);
@@ -136,8 +195,15 @@ bool Player::create() {
         engine_->SetAutoPlay(FALSE);
         // Por flujo y no por URL: así sirven nombres con #, % o acentos.
         const BSTR url = SysAllocString(path_.c_str());
-        ok = url && SUCCEEDED(g_api.file(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, path_.c_str(), &bytes)) &&
-             SUCCEEDED(engine_->SetSourceFromByteStream(bytes, url));
+        if (head_.empty()) {
+            ok = SUCCEEDED(g_api.file(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, path_.c_str(), &bytes));
+        } else {
+            Joined* s = new Joined;
+            s->head.swap(head_);
+            ok = s->file.open(path_.c_str()) == Err::Ok && SUCCEEDED(g_api.stream(s, &bytes));
+            s->Release();
+        }
+        ok = ok && url && SUCCEEDED(engine_->SetSourceFromByteStream(bytes, url));
         SysFreeString(url);
     }
     drop(bytes);

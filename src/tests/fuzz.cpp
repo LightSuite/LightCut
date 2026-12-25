@@ -61,6 +61,26 @@ static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, 
     FrameNav::key(m, t, 1);
     FrameNav::key(m, t, -1);
 
+    if (m.v().fragmented) {
+        // El índice de la vista previa, delante del archivo, tiene que llevar a los mismos datos.
+        std::vector<u8> head;
+        const Err e = preview_header(m, head);
+        if (e == Err::Internal) return "error interno en el índice de la vista previa";
+        if (e == Err::Ok) {
+            const u64 n = head.size();
+            head.insert(head.end(), a.begin(), a.end());
+            MemSource sv;
+            sv.set(head);
+            Movie v;
+            Run x, y;
+            if (open_movie(sv, v) != Err::Ok) return "la vista previa no abre";
+            const u32 last = m.v().count - 1;
+            if (v.v().count != last + 1 || !sample_at(sa, m.v(), last, x) || !sample_at(sv, v.v(), last, y) || y.off != x.off + n || y.size != x.size ||
+                y.pts() != x.pts() - m.v().first_dts + preview_delay(m, m.v()))
+                return "la vista previa no coincide";
+        }
+    }
+
     std::vector<Movie*> mv = {&m};
     if (r.below(4) == 0 && open_movie(sb, m2) == Err::Ok) mv.push_back(&m2);
     std::vector<Segment> segs;
