@@ -14,7 +14,7 @@ namespace {
 
 enum Id : int {
     kOpen = 1, kUndo, kMore, kPrev, kPlay, kNext, kMarkIn, kMarkOut, kIn, kOut, kMove, kKeep, kRemove, kExact, kStrip, kCut,
-    kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin,
+    kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin, kLoop,
     kTxtFile = 40, kTxtInfo, kTxtIn, kTxtOut, kTxtLen, kTxtSize, kTxtNote, kTxtPreview, kTxtTitle, kTxtMore,
     kRows = 100,  // fila i: +0 texto, +1 subir, +2 bajar, +3 quitar
     kMenuSaveAs = 2000, kMenuJoin, kMenuKeys, kMenuAbout, kMenuLang = 2010, kMenuTheme = 2020,
@@ -184,6 +184,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
 
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         SetFocus(h_);
+        loop_pending_ = false;
         focus_ring_ = false;
         const int id = hit(x, y);
         const Widget* t = find(id);
@@ -280,18 +281,39 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
 
     case WM_TIMER:
         if (w == kTimer && screen_ == Screen::Edit) {
+            if (loop_pending_) return 0;  // la búsqueda al inicio avisará cuándo reproducir
             const double t = player_.time() + FrameNav::mf_shift(mov(), pos_);
             const bool seen = double(pos_) >= v0_ && double(pos_) <= v1_;  // si se desplazó la vista, no pelear con la persona
-            if (player_.playing()) pos_ = min_of(i64(t * mov().v().timescale), mov().end_ticks());
-            if (seen) follow(pos_);
-            if (!player_.playing()) { KillTimer(h_, kTimer); refresh(); }
-            else invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 76});
+            if (player_.playing()) {
+                pos_ = min_of(i64(t * mov().v().timescale), mov().end_ticks());
+                if (seen) follow(pos_);
+                invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 76});
+            } else if (cfg_.loop && player_.ended() && !job_) {
+                go(restart_ticks());
+                loop_pending_ = true;
+                refresh();
+            } else {
+                KillTimer(h_, kTimer);
+                refresh();
+            }
         }
         return 0;
     case kMsgPlayer: {
         const PlayerState before = player_.state();
         player_.on_event(w, l);
+        const bool seeked = player_.take_seeked();
+        if (seeked && loop_pending_) {
+            loop_pending_ = false;
+            if (cfg_.loop && screen_ == Screen::Edit && !job_ && player_.state() == PlayerState::Ready) {
+                player_.play();
+                refresh();
+            } else {
+                KillTimer(h_, kTimer);
+                refresh();
+            }
+        }
         if (player_.state() != before) {
+            if (player_.state() != PlayerState::Ready) loop_pending_ = false;
             place_video();
             refresh();
         }
@@ -342,6 +364,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
 void MainWindow::show_empty(const std::wstring& error) {
     ReleaseCapture();
     player_.close();
+    loop_pending_ = false;
     KillTimer(h_, kTimer);
     screen_ = Screen::Empty;
     doc_.reset();
@@ -367,6 +390,7 @@ void MainWindow::screen_changed() {
 
 void MainWindow::open_files(std::vector<std::wstring> files) {
     if (job_ || files.empty()) return;
+    loop_pending_ = false;
     ReleaseCapture();  // un arrastre a medias es del video que se va
     const HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) { return StrCmpLogicalW(a.c_str(), b.c_str()) < 0; });
@@ -579,6 +603,7 @@ i64 MainWindow::mark_at(int id) const {
 }
 
 void MainWindow::go(i64 t, bool show) {
+    loop_pending_ = false;
     pos_ = max_of(mov().begin_ticks(), min_of(t, mov().end_ticks()));
     if (show) follow(pos_);
     // Un milisegundo dentro del fotograma, para que el redondeo no muestre el anterior.
@@ -612,13 +637,14 @@ void MainWindow::zoom(float x, double f) {
 
 void MainWindow::toggle_play() {
     if (player_.state() != PlayerState::Ready || job_) return;
+    loop_pending_ = false;
     if (player_.playing()) {
         player_.pause();
         const double t = player_.time() + FrameNav::mf_shift(mov(), pos_);
         go(FrameNav::frame_at(mov(), i64(t * mov().v().timescale)));
         KillTimer(h_, kTimer);
     } else {
-        if (pos_ >= FrameNav::frame_at(mov(), mov().end_ticks() - 1)) go(marks_.remove ? mov().begin_ticks() : marks_.in);
+        if (pos_ >= FrameNav::frame_at(mov(), mov().end_ticks() - 1)) go(restart_ticks());
         player_.play();
         SetTimer(h_, kTimer, 33, nullptr);
     }
@@ -659,6 +685,7 @@ void MainWindow::drag_to(float x) {
 // Mueve la manija o la barra enfocada o, si no hay, el cabezal.
 void MainWindow::step_focus(int dir, bool key) {
     if (screen_ != Screen::Edit || job_) return;
+    loop_pending_ = false;
     player_.pause();
     const Movie& m = mov();
     if (focus_ == kIn && focus_ring_) {
@@ -694,6 +721,7 @@ void MainWindow::uia_set(int id, double value) {
 
 void MainWindow::start_export(const std::wstring& dest) {
     if (job_ || plan_err_ != Err::Ok || dest.empty()) return;
+    loop_pending_ = false;
     player_.pause();
     KillTimer(h_, kTimer);
     done_text_.clear();
@@ -889,6 +917,12 @@ void MainWindow::layout_edit(float w, float h) {
     Widget& nx = add(kNext, Kind::Icon, {cx + 26, y, 40, 32}, L"", kIcoNext);
     nx.name = tr(L"Fotograma siguiente", L"Next frame");
     nx.enabled = !busy;
+    const wchar_t* lpTxt = tr(L"Bucle", L"Loop");
+    const float lw = width(lpTxt, 30);
+    Widget& lp = add(kLoop, Kind::Check, {right - wf - 16 - lw, y + 2, lw, 28}, lpTxt);
+    lp.checked = cfg_.loop != 0;
+    lp.enabled = !busy;
+    lp.name = tr(L"Reproducir en bucle: al terminar, vuelve a empezar", L"Loop playback: start over when it ends");
     Widget& bf = add(kMarkOut, Kind::Button, {right - wf, y, wf, 32}, mf, L"]");
     bf.name = tr(L"Terminar aquí (O): lo marcado terminará en el fotograma que ves", L"End here (O): the marked part will end at the frame you see");
     bf.enabled = !busy;
@@ -1220,6 +1254,12 @@ void MainWindow::command(int id) {
     }
     case kKeep: case kRemove: set_marks({marks_.in, marks_.out, id == kRemove}); uia_state_changed(h_, this, id); return;
     case kExact: cfg_.exact = !cfg_.exact; done_text_.clear(); replan(); refresh(); uia_state_changed(h_, this, id); return;
+    case kLoop:
+        cfg_.loop = !cfg_.loop;
+        if (!cfg_.loop) loop_pending_ = false;
+        refresh();
+        uia_state_changed(h_, this, id);
+        return;
     case kUndo:
         if (undo_.empty()) return;
         {

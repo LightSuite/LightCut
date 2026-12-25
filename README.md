@@ -61,7 +61,7 @@ gh attestation verify LightCut.exe --repo LightSuite/LightCut
 ## Usage
 
 1. Drop a video on the window.
-2. Go to where it should start and press **Start here**, then to where it should end and press **End here**. You can also drag the handles, or drag the bar between them to move the marked part without changing its length.
+2. Go to where it should start and press **Start here**, then to where it should end and press **End here**. You can also drag the handles, or drag the bar between them to move the marked part without changing its length. With **Loop** enabled, the video starts over automatically when it ends.
 3. Press **Cut**. The result is saved next to the original.
 
 ### Why a cut can start a little earlier
