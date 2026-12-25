@@ -11,7 +11,9 @@ Diseño y decisiones: `SPEC.md`.
 | `scripts\build.bat` | Compila `build\LightCut.exe` y las pruebas; imprime `TEST_OK` y `BUILD_OK`. Falla si el exe pasa de 500 KB o importa DLL ajenas a Windows |
 | `scripts\package.ps1` | ZIP portable y SHA-256 en `build\dist` |
 | `bash src/tests/make_media.sh carpeta` | Genera los videos de prueba (requiere FFmpeg) |
+| `python src/tests/make_camera.py carpeta` | Fabrica archivos como los de iPhone, Android y GoPro |
 | `python src/tests/verify_cuts.py build\LightCut.exe carpeta "" 1/4` | Matriz de cortes, por partes |
+| `python src/tests/verify_camera.py build\LightCut.exe carpeta` | Sensores, subtítulos y datos privados |
 | `bash scripts/fuzz.sh 100000 src/tests/seeds/*` | Fuzzing con ASan/UBSan (Linux o WSL) |
 | `python src/tests/bench.py exe grande.mp4 dos_horas.mp4 carpeta` | Velocidad de exportación y memoria; `bench_ui.py` mide arranque y apertura |
 | `python src/tests/shots.py exe salida.png [archivos] -- acciones` | Capturas reales de la ventana |

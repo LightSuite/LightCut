@@ -25,6 +25,7 @@ enum Warn : u32 {
     kWarnEdits = 128,        // una pista usa una edición que no se copia completa
     kWarnJoinMeta = 256,     // al unir, los metadatos salen del primer archivo
     kWarnOutside = 512,      // hay sonido o texto antes o después del video, y no se copia
+    kWarnSilence = 1024,     // tras un empalme, el sonido tarda en volver
 };
 
 // Muestras [a, b) consecutivas de una pista de origen, colocadas en la salida.

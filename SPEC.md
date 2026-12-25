@@ -42,6 +42,8 @@ La ventana y `--in/--out` usan exactamente el mismo camino.
 - Quitar una parte es exportar dos segmentos en un archivo. Todo empalme empieza en una clave que esté dentro de lo que se quita; si no la hay, se explica y no se corta.
 - Unir exige el mismo códec, resolución, configuración y orientación.
 - Audio: se copia desde el paquete anterior (preparación del decodificador) y la edición lo alinea con error ≤ 1 ms.
+- Audio tras un empalme, en códecs con pocas muestras independientes (el espacial de iPhone): se retoma en la próxima, porque la anterior haría oír lo que se quitó. No hace falta esperar si la parte sigue donde quedó la anterior o si la muestra cae en un tramo oculto. Si el silencio pasa de 0,1 s, se avisa.
+- Sensores y subtítulos tras un empalme: la muestra ya empezada dura solo lo que le queda, para que las siguientes no se atrasen. Un subtítulo que terminó antes que su video se borra con una muestra vacía de su pista o de la siguiente; un hueco en `elst` no sirve, porque FFmpeg lo ignora.
 - Se conservan pistas, rotación, color, HDR, fechas y ubicación. Lo que no se puede conservar se avisa antes, también el sonido o texto que queda fuera de la duración del video.
 - "Quitar ubicación y datos personales" elimina fechas, `udta`, `meta`, `uuid`, nombres de pista y de codificador, y las pistas de datos y de subtítulos (hay drones que guardan ahí la ruta GPS). Los subtítulos quitados se avisan. No analiza lo que la cámara haya puesto dentro del propio flujo de video.
 
@@ -104,6 +106,8 @@ Consecuencias en LightCut:
 - Vista previa: Media Foundation no muestra los últimos 1 o 2 fotogramas de archivos con fotogramas B. El corte sí los incluye.
 - Vista previa: si el archivo retrasa una pista con un hueco inicial, Media Foundation la reproduce sin ese retraso. El corte sí lo conserva.
 - Memoria con vista previa: la mayor parte es del decodificador de Windows y del controlador de video, fuera del control de la app.
+- Sensores: si una pista de datos termina antes que su parte, su último dato se mantiene hasta el siguiente. En pistas de datos con `ctts`, que no se conocen en cámaras, el empalme puede correrse unas décimas.
+- Unir se rechaza si un subtítulo en la escala de FFmpeg (1.000.000) termina más de 71 minutos antes que su video.
 - GCC 15.2 falla con LTO en varias particiones: se usa `-flto-partition=one`.
 
 ## Pruebas
@@ -112,6 +116,7 @@ Consecuencias en LightCut:
 |---|---|
 | Unitarias | `scripts\build.bat` → `TEST_OK`: formato, CLI, JSON, plan, exportación, cancelación, no tocar el original, 9 archivos dañados y 3 hechos para demorar |
 | Cortes | `src/tests/verify_cuts.py`: por corte, MD5 de cada fotograma, tiempos, desfase de audio por correlación de ruido, ffprobe sin errores |
+| Cámaras | `src/tests/make_camera.py` arma archivos con la estructura de iPhone, Android y GoPro; `verify_camera.py` comprueba sensores, vínculos, subtítulos y que no quede ningún dato privado |
 | Archivos hostiles | `scripts/fuzz.sh` con ASan y UBSan |
 | Ventana | `src/tests/shots.py` (capturas), `uia.ps1` (accesibilidad), `bench_ui.py` (arranque y memoria) |
 | Motor | `src/tests/bench.py` (velocidad y memoria), `mf_times.cpp` y `raw_offset.py` (reproductores que ignoran `elst`) |
@@ -123,13 +128,13 @@ Mediana de 7 ejecuciones con `bench.py` y `bench_ui.py`; el archivo de origen ya
 
 | Qué | Límite | Medido |
 |---|---|---|
-| Tamaño del .exe | 500 KB (meta: 250 KB) | 246,5 KB |
+| Tamaño del .exe | 500 KB (meta: 250 KB) | 249,5 KB |
 | Ventana vacía lista | 150 ms | 58 ms (51–78) |
 | Memoria privada con la ventana vacía | 10 MB | 5,6 MB |
 | Video de 2 h: del arranque a la línea de tiempo | 300 ms | 123 ms (109–141) |
 | Exportar 5,23 GB frente a `CopyFileEx` | 80 % | 98 % y 161 % en dos rondas (1,50 y 2,66 GB/s) |
 | Memoria privada máxima al exportar | 50 MB | 18,4 MB |
-| Memoria privada con vista previa | se informa | 107–191 MB al abrir un video real de 720p a 1440p; hasta 245 MB tras arrastrar |
+| Memoria privada con vista previa | se informa | 107–191 MB al abrir un video real de 720p a 1440p; hasta 245 MB tras arrastrar. Fabricado en 4K a 60 fps, H.264: 200–274 MB |
 | Procesador en pausa o minimizada | se informa | 0–0,5 % de un núcleo |
 | Procesador al reproducir | se informa | 7–9 % de un núcleo (menos de 0,5 % del equipo) |
 | Procesador al arrastrar sin parar | se informa | 55–110 % de un núcleo según la toma (2–5 % del equipo) |
@@ -139,7 +144,7 @@ de 150 a 158 MB en 1080×1920 y de 243 a 249 MB en 1440p, con objetos gráficos 
 
 ## Revisiones
 
-Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribieron, y cada uno volvió a revisar las correcciones de su informe:
+Código escrito con Claude Opus 5.6 y revisado por agentes que no lo escribieron. Los dos primeros volvieron a revisar las correcciones de su informe:
 
 - **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos y 10 más en la segunda vuelta, todos corregidos. Las correcciones de la segunda vuelta pasaron las pruebas, pero nadie más las revisó. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
 - **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos y una regresión en la segunda vuelta, corregidos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
@@ -147,12 +152,20 @@ Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribie
 - **Barra de la selección y botones «Empezar aquí» y «Terminar aquí», Claude Opus 5.6:** 7 fallas y 2 detalles menores, corregidos y
   comprobados con las pruebas del revisor; nadie más revisó esas correcciones. Ninguna afectaba al archivo exportado.
 
+- **Sensores, subtítulos y sonido tras un empalme, Claude Opus 5.6:** el primer arreglo tenía 3 regresiones y 4 casos sin cubrir. Todos
+  corregidos y convertidos en pruebas de `verify_camera.py`; nadie más revisó la versión final. Matriz y fuzzing se repitieron completos.
+
 Uso al azar (ratón, teclado, rueda, zoom, deshacer, abrir y exportar; se dejan fuera los controles que abren diálogos, el Explorador o el
 portapapeles): encontró un cierre inesperado al quitar el video con un arrastre a medias, presente desde la primera versión. Corregido: 12
 semillas distintas, unas 110.000 acciones y 61 exportaciones sin fallas.
 
 Videos reales: 100 cortes al azar sobre 25 archivos H.264 de grabador de pantalla y de editor (720p a 1440p, 30, 59,94 y 60 fps,
 horizontales y verticales). Salieron 99, con fotogramas idénticos y audio a menos de 0,02 ms; el otro no tenía clave y se rechazó bien.
-En un empalme puede faltar hasta un paquete de audio (unos 23 ms). Falta probar con archivos de iPhone, Android y GoPro, y con HEVC real.
+En un empalme puede faltar hasta un paquete de audio (unos 23 ms).
+
+Cámaras: siete archivos fabricados con la estructura de iPhone (HEVC de 10 bits HLG con Dolby Vision 8.4 declarado, sonido espacial, `mebx`),
+Android (velocidad variable, `mett`) y GoPro (`gpmd`, `tmcd`, `fdsc`), más dos capítulos para unir: 126 de 126 cortes. Con sensores,
+subtítulos y 150 cortes al azar: 256 de 256; la versión anterior pasaba 111. No reemplazan a grabaciones originales, que siguen sin probarse.
+Tampoco se probó la vista previa de HEVC: el equipo de pruebas no tiene la extensión de Windows, y la app lo explica y deja cortar.
 
 Matriz de cortes: 302 de 302, desfase de audio máximo de 0,042 ms. Fuzzing: 1.000.000 de archivos dañados sin fallas con ASan y UBSan.

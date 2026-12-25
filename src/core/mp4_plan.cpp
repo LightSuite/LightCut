@@ -508,6 +508,20 @@ Err sync_before(const Movie& m, const Track& t, u32& idx) {
     return Err::Ok;
 }
 
+bool is_text(u32 handler) { return handler == cc("sbtl") || handler == cc("subt") || handler == cc("text"); }
+
+// Primera muestra independiente desde idx, sin llegar a end.
+Err sync_after(const Movie& m, const Track& t, u32& idx, u32 end) {
+    if (t.all_sync()) return Err::Ok;
+    Cursor c(*m.src, t);
+    if (!c.seek(idx)) return c.err();
+    Run r;
+    while (c.state().i < end && c.next(r, end - c.state().i))
+        if (r.key) { idx = r.index; return Err::Ok; }
+    idx = end;
+    return c.err();
+}
+
 // Muestras previas que el decodificador necesita para arrancar sin defectos.
 u32 preroll(const Track& t, u32 dur) {
     if (!t.is_audio() || t.codec.pcm) return 0;
@@ -564,22 +578,65 @@ Err Builder::other_track(u32 tmpl) {
         if (const Err x = sample_covering(m, s, clamp_time(lo - max_of(0, s.max_cts)), a); x != Err::Ok) return x;
         if (const Err x = sample_from(m, s, clamp_time(hi - min_of(0, s.min_cts)), e); x != Err::Ok) return x;
         if (a >= e) continue;
-        if (const Err x = sync_before(m, s, a); x != Err::Ok) return x;
+        // Tras un empalme, el sonido que depende de muestras anteriores espera a la próxima
+        // independiente: retroceder haría oír lo que se pidió quitar. Salvo si continúa donde
+        // quedó, o si la anterior cae en el tramo oculto del bloque (entre B y V).
+        bool wait = i && t0.is_audio() && !s.all_sync();
+        const i64 seen = max_of(lo, mb + rescale(b.V - b.B, s.timescale, sv));
+        if (wait && !t.pieces.empty()) {
+            const Piece& q = t.pieces.back();
+            if (q.src == b.src && q.track == u32(ti) && a >= q.a && a <= q.b) wait = false;
+        }
+        if (wait && b.V > b.B) {
+            u32 k = a;
+            Run r;
+            if (const Err x = sample_covering(m, s, seen, k); x != Err::Ok) return x;
+            if (k < e) {
+                if (const Err x = sync_before(m, s, k); x != Err::Ok) return x;
+                if (!sample_at(*m.src, s, k, r)) return Err::Corrupt;
+                if (r.key && r.dts >= mb) { a = k; wait = false; }
+            }
+        }
+        if (wait || !i)
+            if (const Err x = wait ? sync_after(m, s, a, e) : sync_before(m, s, a); x != Err::Ok) return x;
+        if (a >= e) { p.warnings |= kWarnSilence; continue; }
         Run ra, rb;
         if (!sample_at(*m.src, s, a, ra)) return Err::Corrupt;
+        if (wait && ra.dts - seen > i64(s.timescale) / 10) p.warnings |= kWarnSilence;
 
         const i64 at = rescale(b.OB, ots, vo);  // inicio del bloque respecto del primero
+        // Una muestra de datos no se ve antes de su bloque ni de su propia edición.
+        const bool clip = !t0.is_audio() && (i || lo > mb);
         if (t.pieces.empty()) {
-            const u32 pre = min_of(a, preroll(s, ra.dur));
+            const u32 pre = i ? 0 : min_of(a, preroll(s, ra.dur));
             if (pre && !sample_at(*m.src, s, a -= pre, ra)) return Err::Corrupt;
-            org = rescale(mb - ra.dts, ots, s.timescale) - at;
+            org = rescale(mb - (clip ? max_of(ra.dts, lo) : ra.dts), ots, s.timescale) - at;
         }
-        i64 want = org + at + rescale(ra.dts - mb, ots, s.timescale);
+        i64 want = org + at + rescale((clip ? max_of(ra.dts, lo) : ra.dts) - mb, ots, s.timescale);
         if (!t.pieces.empty()) {
-            if (!t0.is_audio()) want = max_of(want, org + at);
             // Recortar el final anterior para que este empiece a tiempo.
             Cursor back;
             size_t bound = 0;
+            // Un subtítulo que terminó antes no debe quedarse en pantalla: lo borra una muestra vacía
+            // (2 bytes) de su pista o de la que sigue. Un hueco en la lista de edición no sirve: FFmpeg lo ignora.
+            Piece gap = t.pieces.back();
+            gap.out_dts = out_last(gap, ots, mv[gap.src]->tracks[gap.track].timescale) + gap.last_dur;
+            bool stays = is_text(t0.handler) && want - gap.out_dts > ots / 100;
+            for (int k = 0; k < 2 && stays; k++) {
+                if (k) { gap.src = b.src; gap.track = u32(ti); }
+                Source& from = *mv[gap.src]->src;
+                Cursor c(from, mv[gap.src]->tracks[gap.track]);
+                Run r;
+                while (stays && c.next(r)) {
+                    if (r.size != 2 || r.off > from.size - 2) continue;
+                    gap.a = r.index;
+                    gap.b = r.index + 1;
+                    gap.dts_a = gap.dts_last = r.dts;
+                    t.pieces.push_back(gap);
+                    stays = false;
+                }
+                if (c.err() != Err::Ok) return c.err();
+            }
             for (u32 guard = 0; !t.pieces.empty(); guard++) {
                 if (guard > 20000) return Err::TooLarge;
                 Piece& q = t.pieces.back();
@@ -596,19 +653,34 @@ Err Builder::other_track(u32 tmpl) {
             if (t.pieces.empty()) org -= want, want = 0;
             else if (const Err x = close_piece(t, want, ots, mv[t.pieces.back().src]->tracks[t.pieces.back().track].timescale); x != Err::Ok) return x;
         }
-        if (!sample_at(*m.src, s, e - 1, rb)) return Err::Corrupt;
         Piece q;
         q.src = b.src;
         q.track = u32(ti);
+        q.block = u32(i);
+        // Tras un empalme, la muestra de datos ya empezada va suelta y dura solo lo que le queda:
+        // entera, retrasaría a todas las que siguen.
+        for (u32 k = 0; k < 64 && clip && a + 1 < e && ra.dts < lo && want > org + at + rescale(ra.dts - mb, ots, s.timescale); k++) {
+            q.a = a;
+            q.b = ++a;
+            q.out_dts = want;
+            q.dts_a = q.dts_last = ra.dts;
+            t.pieces.push_back(q);
+            if (!sample_at(*m.src, s, a, ra)) return Err::Corrupt;
+            want = max_of(want + 1, org + at + rescale(ra.dts - mb, ots, s.timescale));
+            if (const Err x = close_piece(t, want, ots, s.timescale); x != Err::Ok) return x;
+        }
+        if (!sample_at(*m.src, s, e - 1, rb)) return Err::Corrupt;
         q.a = a;
         q.b = e;
-        q.block = u32(i);
         q.out_dts = want;
         q.dts_a = ra.dts;
         q.dts_last = rb.dts;
         q.last_dur = u32(min_of<i64>(rescale(rb.dur, ots, s.timescale), 0xFFFFFFFFll));
         end = org + rescale(b.OM, ots, vo);
-        if (!t0.is_audio()) q.last_dur = u32(max_of<i64>(1, min_of<i64>(q.last_dur, end - out_last(q, ots, s.timescale))));
+        if (!t0.is_audio()) {
+            const i64 late = want - (org + at + rescale(ra.dts - mb, ots, s.timescale));  // lo ya transcurrido de una muestra única
+            q.last_dur = u32(max_of<i64>(1, min_of<i64>(q.last_dur - (a + 1 == e ? late : 0), end - out_last(q, ots, s.timescale))));
+        }
         t.pieces.push_back(q);
     }
     if (t.pieces.empty()) return Err::Ok;
@@ -837,7 +909,6 @@ bool keep_when_stripping(u32 handler) {
     return handler == cc("vide") || handler == cc("soun") || handler == cc("clcp");
 }
 
-bool is_text(u32 handler) { return handler == cc("sbtl") || handler == cc("subt") || handler == cc("text"); }
 
 // Edición de video que contiene t (o la más cercana), en ticks.
 struct VideoMap {

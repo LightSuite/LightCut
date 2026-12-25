@@ -124,6 +124,7 @@ std::vector<std::wstring> warning_texts(const Plan& p) {
         r.push_back(s + L".");
     }
     if (p.warnings & kWarnOutside) r.push_back(tr(L"Hay sonido o texto antes o después del video, y esa parte no se copia.", L"There is sound or text before or after the video, and that part is not copied."));
+    if (p.warnings & kWarnSilence) r.push_back(tr(L"Tras una unión faltará parte del sonido: su códec no permite retomarlo antes.", L"Some sound will be missing after a join: its codec cannot resume sooner."));
     if (p.warnings & kWarnTables) r.push_back(tr(L"Se perderán tablas auxiliares del índice; el video y el audio no cambian.", L"Auxiliary index tables will be lost; video and audio are unchanged."));
     if (p.warnings & kWarnTopMeta) r.push_back(tr(L"Se perderán metadatos externos al índice del video.", L"Metadata stored outside the video index will be lost."));
     if (p.warnings & kWarnInconsistent) r.push_back(tr(L"El índice original tiene tablas que no coinciden; se usa solo lo que es seguro.", L"The original index has mismatched tables; only the safe part is used."));

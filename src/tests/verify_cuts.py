@@ -20,7 +20,7 @@ def run(cmd):
 
 
 def frames(path):
-    r = run(["ffmpeg", "-v", "error", "-copyts", "-threads", "2", "-i", path, "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "framemd5", "-"])
+    r = run(["ffmpeg", "-v", "error", "-copyts", "-threads", "2", "-i", path, "-map", "0:V:0", "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "framemd5", "-"])
     tb, out = 1.0, []
     for line in r.stdout.decode().splitlines():
         if line.startswith("#tb"):
@@ -56,8 +56,9 @@ def lag_ms(x, y, at_x, at_y, n, span=2400):
     """Desfase de x[at_x:] respecto de y[at_y:], buscando +-50 ms."""
     lo = max(0, at_y - span)
     a, b = x[at_x:at_x + n], y[lo:at_y + n + span]
-    if len(a) < 1000 or len(b) < len(a):
+    if len(a) < 1000 or len(b) < len(a) * 0.8:
         return None
+    b = np.pad(b, (0, at_y + n + span - lo - len(b)))
     m = len(a) + len(b)
     c = np.fft.irfft(np.fft.rfft(b, m) * np.conj(np.fft.rfft(a, m)), m)[:len(b) - len(a) + 1]
     e = np.sqrt(np.convolve(b.astype(np.float64) ** 2, np.ones(len(a)), "valid") * np.sum(a.astype(np.float64) ** 2)) + 1e-9
@@ -127,6 +128,7 @@ def main():
     jobs = []
     good = ["h264_b.mp4", "h264_nob.mp4", "h264_open.mp4", "hevc_closed.mp4", "hevc_open.mp4", "av1.mp4", "vfr.mp4",
             "two_audio.mp4", "no_audio.mp4", "opus.mp4", "pcm.mov", "prores.mov", "ntsc.mp4", "long_gop.mp4", "subs.mp4", "rot90.mp4"]
+    good = [f for f in good if os.path.exists(os.path.join(MEDIA, f))] + sorted(f for f in os.listdir(MEDIA) if f.startswith("cam_") and "_cap" not in f)  # make_camera.py
     ranges = [("0", "3.2"), ("2.5", "7.3"), ("4.97", "5.6"), ("7.01", "11.9"), ("0.5", "0.53"), ("9.3", "60")]
     p = lambda f: os.path.join(MEDIA, f)
     for f in good:

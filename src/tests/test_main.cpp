@@ -136,6 +136,29 @@ static void test_export() {
         CHECK(make_plan({&m}, {{0, 0, 0.1}, {0, 0.2, 1.5}}, {false, false}, p) == Err::NoKeyInGap);
         CHECK(make_plan({&m}, {{0, 0.7, 1.5}, {0, 0, 0.6}}, {false, false}, p) == Err::Ok);  // reordenar sí vale
 
+        // Subtítulos: tras un empalme siguen a tiempo y ninguno se queda en pantalla.
+        const std::wstring text = dir + L"\\texto.mp4";
+        {
+            FileSource t, o;
+            Movie mt, mo;
+            const FileSource* ts[] = {&t};
+            CHECK(t.open(L"src\\tests\\seeds\\subs.mp4") == Err::Ok && open_movie(t, mt) == Err::Ok);
+            const auto starts = [&](const std::vector<Segment>& segs, const std::vector<int>& want_ms) {
+                CHECK(make_plan({&mt}, segs, {false, false}, p) == Err::Ok && export_movie(p, ts, 1, text, nullptr).err == Err::Ok);
+                CHECK(o.open(text.c_str()) == Err::Ok && open_movie(o, mo) == Err::Ok && mo.tracks.size() == 2);
+                const Track& x = mo.tracks[1];
+                CHECK(x.count == want_ms.size());
+                for (u32 i = 0; i < x.count; i++) {
+                    Run r;
+                    CHECK(sample_at(o, x, i, r) && abs(int(r.dts * 1000 / x.timescale) - want_ms[i]) <= 1);
+                }
+                o.close();
+                DeleteFileW(text.c_str());
+            };
+            starts({{0, 0, 2}, {0, 0, 2}}, {0, 200, 700, 900, 1500, 2000, 2200, 2700, 2900});
+            starts({{0, 0, 0.6}, {0, 1.0, 2}}, {0, 200, 666});
+        }
+
         const std::wstring turned = dir + L"\\girado.mp4";
         CHECK(write_rotated(L"src\\tests\\seeds\\avc.mp4", turned));
         {

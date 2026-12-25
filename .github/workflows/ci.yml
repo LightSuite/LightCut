@@ -57,6 +57,13 @@ jobs:
         run: |
           bash src/tests/make_media.sh media
           python src/tests/verify_cuts.py build/LightCut.exe media "" ${{ matrix.parte }}/4
+      - name: Verificar archivos como los de iPhone, Android y GoPro
+        if: matrix.parte == 1
+        shell: msys2 {0}
+        run: |
+          python src/tests/make_camera.py camaras
+          python src/tests/verify_camera.py build/LightCut.exe camaras
+          python src/tests/verify_cuts.py build/LightCut.exe camaras cam_
 
   fuzz:
     runs-on: ubuntu-latest
