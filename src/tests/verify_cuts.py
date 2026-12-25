@@ -61,7 +61,8 @@ def lag_ms(x, y, at_x, at_y, n, span=2400):
     b = np.pad(b, (0, at_y + n + span - lo - len(b)))
     m = len(a) + len(b)
     c = np.fft.irfft(np.fft.rfft(b, m) * np.conj(np.fft.rfft(a, m)), m)[:len(b) - len(a) + 1]
-    e = np.sqrt(np.convolve(b.astype(np.float64) ** 2, np.ones(len(a)), "valid") * np.sum(a.astype(np.float64) ** 2)) + 1e-9
+    q = np.cumsum(np.concatenate(([0.0], b.astype(np.float64) ** 2)))
+    e = np.sqrt(np.maximum(q[len(a):] - q[:-len(a)], 0) * np.sum(a.astype(np.float64) ** 2)) + 1e-9
     k = int(np.argmax(c))
     return (k - (at_y - lo)) * 1000.0 / SR, float(c[k] / e[k])
 

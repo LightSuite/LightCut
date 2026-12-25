@@ -28,7 +28,7 @@ ff subs.mp4          $(src) -i "$D/s.srt" -map 0:v -map 1:a -map 2:s $X264 -bf 2
 ff audio_corto.mp4   -f lavfi -i "testsrc2=size=320x240:rate=30:duration=10" -f lavfi -i "anoisesrc=d=6:c=pink:r=48000:a=0.4" $X264 -bf 2 -g 150 -keyint_min 150 -sc_threshold 0 $AAC &
 ff audio_largo.mp4   -f lavfi -i "testsrc2=size=320x240:rate=30:duration=5" -f lavfi -i "anoisesrc=d=9:c=pink:r=48000:a=0.4" $X264 -bf 2 -g 60 $AAC &
 wait
-ff rot90.mp4         -display_rotation 90 -i "$D/h264_b.mp4" -c copy -metadata title="Prueba ñ" -metadata location="-33.45-070.66/" -metadata creation_time=2024-05-06T07:08:09Z &
+ff rot90.mp4         -display_rotation 90 -i "$D/h264_b.mp4" -c copy -metadata title="Prueba ñ" -metadata location="+48.8584+002.2945/" -metadata creation_time=2024-05-06T07:08:09Z &
 ff other_size.mp4    -f lavfi -i "testsrc2=size=640x360:rate=30:duration=4" -f lavfi -i "anoisesrc=d=4:r=48000" $X264 $AAC &
 ff fragmented.mp4    -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov &
 ff clip.mkv          -i "$D/h264_b.mp4" -c copy &

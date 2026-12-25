@@ -51,7 +51,11 @@ jobs:
           msystem: UCRT64
           release: false
           update: false
-          install: mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-python-numpy
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-python-numpy
+      # El FFmpeg de MSYS2 no arranca en estos servidores; se usa la versión con la que se escribieron las pruebas.
+      - name: FFmpeg
+        run: choco install ffmpeg-full --version 8.0.1 -y --no-progress
       - name: Verificar cortes
         shell: msys2 {0}
         run: |
