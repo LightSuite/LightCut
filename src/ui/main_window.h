@@ -68,8 +68,9 @@ private:
     // Edición
     const Movie& mov() const { return doc_->movie; }
     double sec(i64 t) const { return mov().seconds(t); }
-    void set_marks(const Marks& m, bool undoable = true);
-    Marks moved(i64 t, i64 length) const;  // lo marcado, empezando en t
+    void set_marks(const Marks& m, bool undoable = true, i64 length = 0);
+    Marks moved(i64 t) const;    // lo marcado, empezando en t
+    bool whole() const { return marks_.in <= mov().begin_ticks() && marks_.out >= mov().end_ticks(); }
     i64 mark_at(int id) const;             // dónde pondrían la marca los botones de inicio y fin
     void go(i64 t, bool show = true);      // mover el cabezal y la vista previa
     void step_focus(int dir, bool key);
@@ -128,6 +129,7 @@ private:
     std::vector<i64> keys_;
     bool keys_ok_ = false;
     Marks marks_;
+    i64 length_ = 0;             // duración pedida: al moverse, los fotogramas irregulares no la van cambiando
     std::vector<Marks> undo_;
     i64 pos_ = 0;
     double v0_ = 0, v1_ = 1;
@@ -137,6 +139,8 @@ private:
     std::vector<Note> notes_;
     Drag drag_ = Drag::None;
     Marks drag_start_;
+    i64 drag_pos_ = 0;           // cabezal al empezar, por si se cancela
+    bool drag_moved_ = false;    // la barra ya se movió: soltarla no es un clic
     float drag_off_ = 0;
     double drag_grab_ = 0;       // de dónde se tomó la barra, desde el inicio de lo marcado
     Rect preview_, tl_, tl_hit_, scroll_, data_, notes_rect_;

@@ -193,6 +193,8 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         if (t && t->kind == Kind::Handle && t->enabled) {
             drag_ = id == kIn ? Drag::In : id == kOut ? Drag::Out : Drag::Move;
             drag_start_ = marks_;
+            drag_pos_ = pos_;
+            drag_moved_ = false;
             drag_off_ = id == kMove ? x : x - x_of(double(id == kIn ? marks_.in : marks_.out));
             drag_grab_ = t_of(x) - double(marks_.in);
             focus_ = id;
@@ -228,7 +230,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSELEAVE: hover_ = 0; InvalidateRect(h_, nullptr, FALSE); return 0;
     case WM_LBUTTONUP: {
         const int id = down_;
-        if (drag_ == Drag::Move && drag_start_ == marks_) { drag_ = Drag::Head; drag_to(x); }  // solo fue un clic
+        if (drag_ == Drag::Move && !drag_moved_) { drag_ = Drag::Head; drag_to(x); }  // solo fue un clic
         if (GetCapture() == h_) ReleaseCapture();
         if (id && hit(x, y) == id) command(id);
         return 0;
@@ -283,7 +285,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             if (player_.playing()) pos_ = min_of(i64(t * mov().v().timescale), mov().end_ticks());
             if (seen) follow(pos_);
             if (!player_.playing()) { KillTimer(h_, kTimer); refresh(); }
-            else invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 66});
+            else invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 76});
         }
         return 0;
     case kMsgPlayer: {
@@ -299,7 +301,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     case kMsgDone: finish_export(); return 0;
     case kMsgCommand: {
         const Widget* t = find(int(w));
-        if (t && t->focusable() && IsWindowEnabled(h_)) command(int(w));
+        if (t && t->focusable() && IsWindowEnabled(h_) && drag_ == Drag::None) command(int(w));
         return 0;
     }
 
@@ -338,6 +340,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
 // --- archivos ---
 
 void MainWindow::show_empty(const std::wstring& error) {
+    ReleaseCapture();
     player_.close();
     KillTimer(h_, kTimer);
     screen_ = Screen::Empty;
@@ -364,6 +367,7 @@ void MainWindow::screen_changed() {
 
 void MainWindow::open_files(std::vector<std::wstring> files) {
     if (job_ || files.empty()) return;
+    ReleaseCapture();  // un arrastre a medias es del video que se va
     const HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) { return StrCmpLogicalW(a.c_str(), b.c_str()) < 0; });
     const bool join = files.size() > 1 || screen_ == Screen::Join;
@@ -419,6 +423,7 @@ void MainWindow::open_files(std::vector<std::wstring> files) {
     keys_ok_ = collect_keys(mov(), keys_, kMaxKeys);
     std::sort(keys_.begin(), keys_.end());
     marks_ = {mov().begin_ticks(), mov().end_ticks(), false};
+    length_ = marks_.out - marks_.in;
     undo_.clear();
     pos_ = marks_.in;
     v0_ = double(marks_.in);
@@ -541,11 +546,12 @@ void MainWindow::replan() {
     for (const std::wstring& x : warning_texts(plan_)) notes_.push_back({x, false});
 }
 
-void MainWindow::set_marks(const Marks& m, bool undoable) {
+void MainWindow::set_marks(const Marks& m, bool undoable, i64 length) {
     if (marks_ == m) return;
     if (undoable) undo_.push_back(marks_);
     if (undo_.size() > 500) undo_.erase(undo_.begin());
     marks_ = m;
+    length_ = length ? length : m.out - m.in;
     done_text_.clear();
     replan();
     const bool bar = find(kMove) != nullptr;
@@ -556,12 +562,12 @@ void MainWindow::set_marks(const Marks& m, bool undoable) {
     else if (bar) uia_value_changed(h_, this, kMove);
 }
 
-Marks MainWindow::moved(i64 t, i64 length) const {
+Marks MainWindow::moved(i64 t) const {
     const Movie& m = mov();
-    const i64 a = m.begin_ticks(), b = m.end_ticks();
+    const i64 a = m.begin_ticks(), b = m.end_ticks(), last = b - length_;
     Marks k = marks_;
-    k.in = min_of(edge(m, max_of(a, min_of(t, b - length))), FrameNav::frame_at(m, b - 1));
-    k.out = max_of(edge(m, min_of(k.in + length, b)), FrameNav::frame_end(m, k.in));
+    k.in = min_of(edge(m, max_of(a, min_of(t, last))), FrameNav::frame_at(m, b - 1));
+    k.out = t >= last ? b : max_of(edge(m, min_of(k.in + length_, b)), FrameNav::frame_end(m, k.in));
     return k;
 }
 
@@ -626,11 +632,12 @@ void MainWindow::drag_to(float x) {
         return;
     }
     if (drag_ == Drag::Move) {
-        if (drag_start_ == marks_ && fabsf(x - drag_off_) * s_ < float(GetSystemMetrics(SM_CXDRAG))) return;
-        const Marks k = moved(i64(t_of(x) - drag_grab_), drag_start_.out - drag_start_.in);
+        if (!drag_moved_ && fabsf(x - drag_off_) * s_ < float(GetSystemMetrics(SM_CXDRAG))) return;
+        drag_moved_ = true;
+        const Marks k = moved(i64(t_of(x) - drag_grab_));
         if (k == marks_) return;
         follow(k.in + i64(drag_grab_));  // la vista sigue al puntero: el inicio puede quedar fuera
-        set_marks(k, false);
+        set_marks(k, false, length_);
         go(k.in, false);
         return;
     }
@@ -661,16 +668,9 @@ void MainWindow::step_focus(int dir, bool key) {
                           : dir > 0 ? (o >= m.end_ticks() ? o : FrameNav::frame_end(m, o)) : FrameNav::frame_at(m, o - 1);
         if (t > marks_.in) { follow(t); set_marks({marks_.in, t, marks_.remove}); go(FrameNav::frame_at(m, t - 1)); }
     } else if (focus_ == kMove && focus_ring_) {
-        const i64 len = marks_.out - marks_.in;
-        Marks k = marks_;
-        if (key) {
-            const i64 t = FrameNav::key(m, k.in, dir);
-            if (t + len <= m.end_ticks()) k = moved(t, len);
-        } else if (dir > 0 ? k.out < m.end_ticks() : k.in > m.begin_ticks()) {
-            k.in = FrameNav::step(m, k.in, dir);
-            k.out = dir > 0 ? FrameNav::frame_end(m, k.out) : FrameNav::frame_at(m, k.out - 1);
-        }
-        if (!(k == marks_)) { follow(k.in); set_marks(k); go(k.in); }
+        const i64 t = key ? FrameNav::key(m, marks_.in, dir) : FrameNav::step(m, marks_.in, dir);
+        const Marks k = moved(t);
+        if (!(k == marks_) && !(key && t + length_ > m.end_ticks())) { follow(k.in); set_marks(k, true, length_); go(k.in); }
     } else {
         go(key ? FrameNav::key(m, pos_, dir) : FrameNav::step(m, pos_, dir));
     }
@@ -682,10 +682,10 @@ void MainWindow::uia_set(int id, double value) {
     const i64 t = i64(value * m.v().timescale + 0.5);
     Marks k = marks_;
     if (id == kIn) k.in = FrameNav::frame_at(m, max_of(m.begin_ticks(), min_of(t, k.out - 1)));
-    else if (id == kMove) k = moved(t, k.out - k.in);
+    else if (id == kMove) k = moved(t);
     else k.out = max_of(FrameNav::frame_end(m, k.in), t >= m.end_ticks() ? m.end_ticks() : FrameNav::frame_at(m, t));
     follow(id == kOut ? k.out : k.in);
-    set_marks(k);
+    set_marks(k, true, id == kMove ? length_ : 0);
 }
 
 // --- exportación ---
@@ -696,8 +696,8 @@ void MainWindow::start_export(const std::wstring& dest) {
     KillTimer(h_, kTimer);
     done_text_.clear();
     done_path_.clear();
-    drag_ = Drag::None;  // desde aquí el video es del hilo que exporta
     ReleaseCapture();
+    drag_ = Drag::None;  // desde aquí el video es del hilo que exporta
     job_.reset(new Job);
     job_->notify = h_;
     job_->plan = plan_;
@@ -804,7 +804,7 @@ int MainWindow::hit(float x, float y) const {
         const Widget& w = wid_[i];
         if (w.kind == Kind::Text) continue;
         Rect r = w.r;
-        if (w.id == kMove) r = {r.x, r.y - 4, r.w, r.h + 4};
+        if (w.id == kMove) r.h += 4;  // hacia arriba taparía el triángulo del cabezal
         else if (w.kind == Kind::Handle) r = {r.x - 4, r.y - 4, r.w + 8, r.h + 8};
         if (r.has(x, y)) return w.id;
     }
@@ -826,7 +826,7 @@ void MainWindow::layout() {
         if (!empty_error_.empty()) add(kTxtNote, Kind::Text, {(w - bw) / 2 + 24, (h + bh) / 2 - 76, bw - 48, 60}, empty_error_);
     }
     // Una manija puede salir un momento de la vista ampliada sin perder el foco.
-    if (!find(focus_) && !(screen_ == Screen::Edit && is_handle(focus_))) focus_ = 0;
+    if (!find(focus_) && !(screen_ == Screen::Edit && is_handle(focus_) && !(focus_ == kMove && whole()))) focus_ = 0;
 }
 
 void MainWindow::layout_edit(float w, float h) {
@@ -876,7 +876,7 @@ void MainWindow::layout_edit(float w, float h) {
     const float cx = w / 2, wi = width(mi, 44), wf = width(mf, 44);
     const bool can_play = ps == PlayerState::Ready && !busy;
     Widget& bi = add(kMarkIn, Kind::Button, {kMargin, y, wi, 32}, mi, L"[");
-    bi.name = tr(L"Empezar aquí: lo marcado empezará en el fotograma que ves", L"Start here: the marked part will start at the frame you see");
+    bi.name = tr(L"Empezar aquí (I): lo marcado empezará en el fotograma que ves", L"Start here (I): the marked part will start at the frame you see");
     bi.enabled = !busy;
     Widget& pv = add(kPrev, Kind::Icon, {cx - 66, y, 40, 32}, L"", kIcoPrev);
     pv.name = tr(L"Fotograma anterior", L"Previous frame");
@@ -888,7 +888,7 @@ void MainWindow::layout_edit(float w, float h) {
     nx.name = tr(L"Fotograma siguiente", L"Next frame");
     nx.enabled = !busy;
     Widget& bf = add(kMarkOut, Kind::Button, {right - wf, y, wf, 32}, mf, L"]");
-    bf.name = tr(L"Terminar aquí: lo marcado terminará en el fotograma que ves", L"End here: the marked part will end at the frame you see");
+    bf.name = tr(L"Terminar aquí (O): lo marcado terminará en el fotograma que ves", L"End here (O): the marked part will end at the frame you see");
     bf.enabled = !busy;
 
     // Línea de tiempo
@@ -912,16 +912,15 @@ void MainWindow::layout_edit(float w, float h) {
         a.enabled = !busy;
     }
     // Barra para mover lo marcado entero. Si es angosta, se apoya sobre la parte alta de las manijas.
-    const bool whole = marks_.in <= m.begin_ticks() && marks_.out >= m.end_ticks();
     float bx = max_of(tl_.x, x_of(double(marks_.in))), be = min_of(tl_.r(), x_of(double(marks_.out)));
-    if (!whole && be >= bx) {
+    if (!whole() && be >= bx) {
         if (be - bx < 28) { bx = (bx + be) / 2 - 14; be = bx + 28; }
         Widget& a = add(kMove, Kind::Handle, {bx, tl_.y - 3, be - bx, 12}, L"");
         a.name = tr(L"Mover lo marcado", L"Move the marked part");
         a.value = clock(sec(marks_.in)) + tr(L" a ", L" to ") + clock(sec(marks_.out));
         a.num = sec(marks_.in);
         a.lo = sec(m.begin_ticks());
-        a.hi = sec(m.end_ticks() - (marks_.out - marks_.in));
+        a.hi = sec(max_of(marks_.in, m.end_ticks() - length_));
         a.small_step = frame;
         a.large_step = 1;
         a.enabled = !busy;
@@ -1092,11 +1091,12 @@ bool MainWindow::key(WPARAM k) {
     const Widget* f = find(focus_);
     const bool edit = screen_ == Screen::Edit && !job_;
     if (k == VK_ESCAPE) {
-        if (drag_ == Drag::In || drag_ == Drag::Out || drag_ == Drag::Move) { const Marks b = drag_start_; set_marks(b, false); ReleaseCapture(); }
+        if (drag_ == Drag::In || drag_ == Drag::Out || drag_ == Drag::Move) { const Marks b = drag_start_; set_marks(b, false); go(drag_pos_); ReleaseCapture(); }
         else if (job_) command(kCancel);
         else { focus_ring_ = false; InvalidateRect(h_, nullptr, FALSE); }
         return true;
     }
+    if (drag_ != Drag::None) return true;  // a medio arrastre solo se puede cancelar
     if (k == VK_TAB) { next_focus(shift ? -1 : 1); return true; }
     if (ctrl) {
         if (k == 'O') command(kOpen);
@@ -1507,8 +1507,9 @@ void MainWindow::paint_timeline() {
     }
 
     // Al apuntar a «Empezar aquí» o «Terminar aquí» se ve dónde quedaría la manija.
-    const Widget* aim = find(hover_ ? hover_ : focus_ring_ ? focus_ : 0);
-    if (aim && (!aim->enabled || (aim->id != kMarkIn && aim->id != kMarkOut))) aim = nullptr;
+    const auto marks = [](int id) { return id == kMarkIn || id == kMarkOut; };
+    const Widget* aim = find(marks(hover_) ? hover_ : focus_ring_ && marks(focus_) ? focus_ : 0);
+    if (aim && !aim->enabled) aim = nullptr;
     const bool start = aim && aim->id == kMarkIn;
     const i64 to = aim ? mark_at(aim->id) : 0;
     if (aim && double(to) >= v0_ && double(to) <= v1_) {

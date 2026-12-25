@@ -129,8 +129,13 @@ Mediana de 7 ejecuciones con `bench.py` y `bench_ui.py`; el archivo de origen ya
 | Video de 2 h: del arranque a la línea de tiempo | 300 ms | 123 ms (109–141) |
 | Exportar 5,23 GB frente a `CopyFileEx` | 80 % | 98 % y 161 % en dos rondas (1,50 y 2,66 GB/s) |
 | Memoria privada máxima al exportar | 50 MB | 18,4 MB |
-| Memoria privada con vista previa | se informa | 126 MB en 320×240; unos 200–217 MB en 1080p |
-| Procesador al reproducir / en pausa | se informa | 20 % de un núcleo / 0 % |
+| Memoria privada con vista previa | se informa | 107–191 MB al abrir un video real de 720p a 1440p; hasta 245 MB tras arrastrar |
+| Procesador en pausa o minimizada | se informa | 0–0,5 % de un núcleo |
+| Procesador al reproducir | se informa | 7–9 % de un núcleo (menos de 0,5 % del equipo) |
+| Procesador al arrastrar sin parar | se informa | 55–110 % de un núcleo según la toma (2–5 % del equipo) |
+
+La memoria con vista previa es casi toda del decodificador de Windows. Tras abrir 60 veces el mismo video, reproducir y buscar, no crece:
+de 150 a 158 MB en 1080×1920 y de 243 a 249 MB en 1440p, con objetos gráficos y asas estables.
 
 ## Revisiones
 
@@ -139,8 +144,12 @@ Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribie
 - **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos y 10 más en la segunda vuelta, todos corregidos. Las correcciones de la segunda vuelta pasaron las pruebas, pero nadie más las revisó. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
 - **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos y una regresión en la segunda vuelta, corregidos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
 
-La barra que mueve la selección y los botones «Empezar aquí» y «Terminar aquí» son posteriores a esas revisiones: tienen pruebas de
-ventana y de UI Automation, no revisión ajena.
+- **Barra de la selección y botones «Empezar aquí» y «Terminar aquí», Claude Opus 5.6:** 7 fallas y 2 detalles menores, corregidos y
+  comprobados con las pruebas del revisor; nadie más revisó esas correcciones. Ninguna afectaba al archivo exportado.
+
+Uso al azar (ratón, teclado, rueda, zoom, deshacer, abrir y exportar; se dejan fuera los controles que abren diálogos, el Explorador o el
+portapapeles): encontró un cierre inesperado al quitar el video con un arrastre a medias, presente desde la primera versión. Corregido: 12
+semillas distintas, unas 110.000 acciones y 61 exportaciones sin fallas.
 
 Videos reales: 100 cortes al azar sobre 25 archivos H.264 de grabador de pantalla y de editor (720p a 1440p, 30, 59,94 y 60 fps,
 horizontales y verticales). Salieron 99, con fotogramas idénticos y audio a menos de 0,02 ms; el otro no tenía clave y se rechazó bien.
