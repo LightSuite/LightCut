@@ -48,7 +48,9 @@ jobs:
 
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: build/dist/LightCut-v*-win64.zip
+          subject-path: |
+            build/dist/LightCut.exe
+            build/dist/LightCut-v*-win64.zip
 
       - name: Publicar
         shell: pwsh

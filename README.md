@@ -1,57 +1,159 @@
-# LightCut
+<p align="center">
+  <img src="docs/screenshots/icon.png" width="96" height="96" alt="LightCut icon">
+</p>
+<h1 align="center">LightCut</h1>
+<p align="center">
+  <strong>Cut and join MP4, MOV and M4V videos without re-encoding.</strong><br>
+  The quality stays untouched and it takes as long as copying the file. One portable 250 KB exe.
+</p>
+<p align="center">
+  <a href="https://github.com/LightSuite/LightCut/releases/latest"><img src="https://img.shields.io/github/v/release/LightSuite/LightCut?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
+  <a href="https://github.com/LightSuite/LightCut/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LightSuite/LightCut/ci.yml?branch=main&style=for-the-badge&label=tests" alt="Test status"></a>
+  <a href="#compatibility"><img src="https://img.shields.io/badge/Windows-10%2022H2%20%7C%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 22H2 and Windows 11 x64"></a>
+  <a href="#building"><img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white" alt="C++17"></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Framework-Win32-24292F?style=for-the-badge&logo=windows&logoColor=white" alt="Win32"></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Dependencies-none-EA580C?style=for-the-badge" alt="No third-party dependencies"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightCut?style=for-the-badge&color=blue" alt="MIT License"></a>
+</p>
+<p align="center">
+  <a href="#demo">Demo</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#building">Building</a> ·
+  <a href="README.es.md">Español</a>
+</p>
 
-Corta y une videos MP4, MOV y M4V **sin recodificar**: la calidad no cambia y tarda lo mismo que copiar el archivo.
-Un solo .exe portable para Windows 10 22H2 y 11 de 64 bits. Sin instalación, red, telemetría ni permisos de administrador.
+Native C++17 / Win32 app with its own MP4 engine. No FFmpeg, no installer, no admin rights, no network access and no telemetry.
 
-![LightCut](docs/screenshots/oscuro-100.png)
+## Demo
 
-## Uso
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="Marking a part of a video in LightCut and cutting it" width="800">
+</p>
 
-1. Suelta un video en la ventana.
-2. Busca en el video dónde empezar y pulsa **Empezar aquí**; luego, dónde terminar y pulsa **Terminar aquí**.
-   También puedes arrastrar las manijas de la línea de tiempo. Para mover lo marcado sin cambiar su duración,
-   arrastra la barra que une las manijas.
-3. Pulsa **Cortar**. El resultado queda junto al original, que nunca se modifica.
+## Download
 
-Con **Quitar lo marcado** se elimina una parte del medio. Suelta varios videos a la vez para unirlos.
+- [**LightCut.exe**](https://github.com/LightSuite/LightCut/releases/latest/download/LightCut.exe): a single file. Download it and open it.
+- The ZIP and the SHA-256 checksums are in [Releases](https://github.com/LightSuite/LightCut/releases/latest).
 
-### Por qué el corte puede empezar un poco antes
+The exe is not code-signed, so Windows SmartScreen may show a warning the first time. Every release is built by GitHub from this repository, and you can check it:
 
-Sin recodificar, un video solo puede empezar en un *fotograma clave* (las marcas bajas de la línea de tiempo).
-LightCut usa el anterior y te muestra la diferencia antes de cortar. **Inicio exacto** oculta ese sobrante, con dos límites:
-VLC y Películas y TV lo muestran igual, y lo oculto **sigue dentro del archivo**, así que no sirve para borrar algo privado.
+```powershell
+gh attestation verify LightCut.exe --repo LightSuite/LightCut
+```
 
-### Atajos
+## Features
 
-| Tecla | Acción |
+- **Lossless:** the original frames and sound are copied, never compressed again.
+- **Keep or remove:** keep the marked part, or remove it and join what is left.
+- **Join videos:** drop several files recorded with the same settings. If they do not match, LightCut tells you what differs instead of re-encoding.
+- **Your original is safe:** it is never modified or replaced. The result is written to a temporary file, read back, checked and only then given its final name.
+- **No surprises:** you see where the cut will really start, and anything that cannot be kept, before exporting.
+- **Keeps what matters:** rotation, color, HDR, date, location, several audio tracks, subtitles and camera data such as GoPro telemetry.
+- **Privacy option:** remove location, dates, device details and other personal data from the copy.
+- **Friendly to use:** light and dark themes, high contrast, screen readers, full keyboard control, per-monitor DPI, English and Spanish.
+- **Scriptable:** the same engine from the command line, with JSON reports.
+
+## Usage
+
+1. Drop a video on the window.
+2. Go to where it should start and press **Start here**, then to where it should end and press **End here**. You can also drag the handles, or drag the bar between them to move the marked part without changing its length.
+3. Press **Cut**. The result is saved next to the original.
+
+### Why a cut can start a little earlier
+
+Without re-encoding, a video can only start at a *keyframe* (the low ticks on the timeline). LightCut uses the previous one and shows the difference as a striped area before you cut.
+
+**Exact start** hides that extra part, with two limits: some players ignore it and show it anyway (VLC and the Windows media engine do), and the hidden part **is still inside the file**, so do not use it to delete something private.
+
+### Shortcuts
+
+| Key | Action |
 |---|---|
-| Espacio | Reproducir o pausar |
-| I, O | Empezar o terminar en el fotograma que ves |
-| ← → | Un fotograma (con Mayús, fotograma clave) |
-| Tab | Recorrer los controles; las flechas mueven la manija o la barra enfocada |
-| Ctrl + rueda | Acercar la línea de tiempo |
-| Ctrl + Z, Ctrl + O, Ctrl + S | Deshacer, abrir, cortar y guardar como |
+| Space | Play or pause |
+| I, O | Start or end at the frame you see |
+| ← → | One frame (with Shift, one keyframe) |
+| Tab | Move between controls; the arrows move the focused handle or bar |
+| Ctrl + wheel | Zoom the timeline |
+| Ctrl + Z, Ctrl + O, Ctrl + S | Undo, open, cut and save as |
 
-### Línea de comandos
+### Command line
 
-```
-LightCut.exe video.mp4 --in 17.3 --out 41.7 --o salida.mp4 [--exact] [--strip-metadata] [--json info.json]
-```
-
-Repite `--in` y `--out` para conservar varias partes, o indica varios archivos para unirlos. `--dry-run` solo informa.
-Devuelve 0 si salió bien, 1 si hay avisos y 2 si hubo un error.
-
-## Límites de la versión 0.1
-
-No admite MKV, AVI ni MP4 fragmentado, y no aplica efectos ni recodifica. Para ver videos HEVC, Windows necesita la
-extensión de Microsoft Store; sin ella se pueden cortar igual, guiándose por el tiempo.
-
-## Compilar
-
-Con [MSYS2](https://www.msys2.org) y el paquete `mingw-w64-ucrt-x86_64-gcc`:
-
-```
-scripts\build.bat
+```powershell
+LightCut.exe video.mp4 --in 17.3 --out 41.7 --o result.mp4
 ```
 
-Diseño, decisiones y mediciones en [SPEC.md](SPEC.md). Licencia [MIT](LICENSE).
+| Option | Effect |
+|---|---|
+| `--in`, `--out` | Start and end in seconds. Repeat them to keep several parts |
+| `--o` | Output file. An existing file is never replaced |
+| `--exact` | Exact start |
+| `--strip-metadata` | Remove location and personal data |
+| `--json info.json` | Write a report |
+| `--dry-run` | Only report what would happen |
+
+Pass several files to join them. Exit codes: `0` success, `1` success with warnings, `2` error.
+
+## Performance
+
+Median of 7 runs on a Ryzen 9 9900X with an NVMe SSD. Method and full results in [SPEC.md](SPEC.md) (Spanish).
+
+| What | Result |
+|---|---|
+| Empty window ready | 58 ms, 5.6 MB of private memory |
+| Open a 2-hour video and show its timeline | 123 ms |
+| Export 5.2 GB | 1.5 to 2.7 GB/s, as fast as Windows copies the file |
+| Memory while exporting | 18 MB, whatever the size of the video |
+
+The preview uses the video decoder built into Windows, which needs about 100 to 270 MB depending on the video.
+
+Every change is checked by comparing each output frame with the original, measuring audio sync (under 1 ms) and feeding the engine damaged files; one million of them ran without a crash.
+
+## Compatibility
+
+| | |
+|---|---|
+| Windows | 10 22H2 and 11, 64-bit |
+| Containers | MP4, MOV and M4V |
+| Video and audio | Any codec can be cut. The preview needs a codec that Windows can play |
+| HEVC | Cuts without extra software. To see the preview, Windows needs its HEVC extension from the Microsoft Store |
+| Not supported | MKV, AVI, fragmented or protected (DRM) MP4, effects and re-encoding |
+
+Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC. Real iPhone and Android recordings have not been tested yet: if one fails, please [open an issue](https://github.com/LightSuite/LightCut/issues/new/choose).
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/main-window.png" alt="LightCut with a marked part, dark theme" width="820">
+</p>
+<p align="center">
+  <img src="docs/screenshots/light-theme.png" alt="Light theme. The striped area shows what is added before the chosen start" width="820">
+</p>
+<p align="center">
+  <img src="docs/screenshots/join.png" alt="Joining two videos" width="820">
+</p>
+
+## Building
+
+With [MSYS2](https://www.msys2.org) and the `mingw-w64-ucrt-x86_64-gcc` package:
+
+```powershell
+.\scripts\build.bat
+.\scripts\package.ps1
+```
+
+`build.bat` builds `build\LightCut.exe`, runs the tests (`TEST_OK`, `BUILD_OK`) and fails if the exe goes over 500 KB or imports a DLL that is not part of Windows. `package.ps1` creates the ZIP and the checksums. CI repeats this on every push, together with the frame-by-frame cut checks and the fuzzing; a `v*` tag publishes a release.
+
+Design and decisions: [SPEC.md](SPEC.md) (Spanish). Security: [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+
+## Author
+
+[j0KZ](https://github.com/j0KZ)

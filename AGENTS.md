@@ -9,7 +9,7 @@ Diseño y decisiones: `SPEC.md`.
 | Comando | Para qué |
 |---|---|
 | `scripts\build.bat` | Compila `build\LightCut.exe` y las pruebas; imprime `TEST_OK` y `BUILD_OK`. Falla si el exe pasa de 500 KB o importa DLL ajenas a Windows |
-| `scripts\package.ps1` | ZIP portable y SHA-256 en `build\dist` |
+| `scripts\package.ps1` | ZIP portable, `.exe` suelto y sus SHA-256 en `build\dist` |
 | `bash src/tests/make_media.sh carpeta` | Genera los videos de prueba (requiere FFmpeg) |
 | `python src/tests/make_camera.py carpeta` | Fabrica archivos como los de iPhone, Android y GoPro |
 | `python src/tests/verify_cuts.py build\LightCut.exe carpeta "" 1/4` | Matriz de cortes, por partes |
