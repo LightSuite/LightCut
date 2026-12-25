@@ -104,6 +104,57 @@ static void test_fragmented() {
         CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Exists);
     }
     DeleteFileW(out.c_str());
+
+    // Las opciones de OBS, con el audio 0,3 s más tarde: un hueco y una edición "hasta el final".
+    const auto open = [&](const wchar_t* path, FileSource& s, Movie& m, Plan& p) {
+        CHECK(s.open(path) == Err::Ok && open_movie(s, m) == Err::Ok && m.tracks.size() == 2);
+        CHECK(make_plan({&m}, {{0, 0, 60}}, {false, false}, p) == Err::Ok && p.tracks.size() == 2);
+        const FileSource* src[] = {&s};
+        CHECK(export_movie(p, src, 1, out, nullptr).err == Err::Ok);
+        DeleteFileW(out.c_str());
+    };
+    {
+        FileSource s;
+        Movie m;
+        Plan p;
+        open(L"src\\tests\\seeds\\frag_late.mp4", s, m, p);
+        CHECK(m.v().count == 60 && !(p.warnings & (kWarnInconsistent | kWarnTrackDropped)));
+        CHECK(m.tracks[1].edits.size() == 2 && m.tracks[1].edits[0].media < 0 && m.tracks[1].edits[1].dur == kTimeMax);
+    }
+    {  // el primer fragmento está en las tablas del moov
+        FileSource s;
+        Movie m;
+        Plan p;
+        open(L"src\\tests\\seeds\\frag_moov.mp4", s, m, p);
+        CHECK(m.v().listed == 20 && m.v().count == 60 && p.tracks[0].samples == 60);
+    }
+    {  // el retraso solo está en tfdt, y hay tiempos de composición negativos
+        FileSource s;
+        Movie m;
+        Plan p;
+        open(L"src\\tests\\seeds\\frag_tfdt.mp4", s, m, p);
+        Run r;
+        CHECK(m.v().count == 60 && m.v().min_cts == 0 && sample_at(s, m.v(), 0, r) && r.pts() == 0);
+        CHECK(m.tracks[1].first_dts == 48000 * 3 / 10 - 1024);
+    }
+    {  // una grabación interrumpida
+        const std::wstring part = dir + L"\\cortada.mp4";
+        CHECK(CopyFileW(L"src\\tests\\seeds\\frag_late.mp4", part.c_str(), FALSE));
+        const HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        LARGE_INTEGER size;
+        CHECK(GetFileSizeEx(h, &size));
+        size.QuadPart = size.QuadPart * 6 / 10;
+        CHECK(SetFilePointerEx(h, size, nullptr, FILE_BEGIN) && SetEndOfFile(h));
+        CloseHandle(h);
+        {
+            FileSource s;
+            Movie m;
+            Plan p;
+            open(part.c_str(), s, m, p);
+            CHECK(m.cut_short && (p.warnings & kWarnCutShort) && m.v().count > 20 && m.v().count < 60);
+        }
+        DeleteFileW(part.c_str());
+    }
     CHECK(RemoveDirectoryW(dir.c_str()));
 }
 

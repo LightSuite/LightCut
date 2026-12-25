@@ -26,6 +26,7 @@ enum Warn : u32 {
     kWarnJoinMeta = 256,     // al unir, los metadatos salen del primer archivo
     kWarnOutside = 512,      // hay sonido o texto antes o después del video, y no se copia
     kWarnSilence = 1024,     // tras un empalme, el sonido tarda en volver
+    kWarnCutShort = 2048,    // a la grabación fragmentada le falta el final
 };
 
 // Muestras [a, b) consecutivas de una pista de origen, colocadas en la salida.
@@ -103,6 +104,7 @@ struct FrameNav {
     static i64 frame_end(const Movie& m, i64 t);           // final del fotograma visible en t
     // Segundos que hay que restar al tiempo de película t para obtener el de Media Foundation,
     // que ignora la lista de edición si tiene una entrada y descarta los huecos si tiene más.
+    // En los archivos fragmentados solo descarta los huecos.
     static double mf_shift(const Movie& m, i64 t);
 };
 

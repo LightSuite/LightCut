@@ -12,6 +12,9 @@ EXE, MEDIA = os.path.abspath(sys.argv[1]), sys.argv[2]
 ONLY = sys.argv[3] if len(sys.argv) > 3 else ""
 PART, PARTS = map(int, sys.argv[4].split("/")) if len(sys.argv) > 4 else (1, 1)
 SR = 48000
+# Con tiempos de composición negativos y sin lista de edición, FFmpeg retrasa el video lo que
+# mide el menor. El estándar no lo pide y Media Foundation no lo hace (ver mf_times.cpp).
+FFMPEG_LATE = {"fragmented_neg.mp4": 2 / 30}
 lock, cache = threading.Lock(), {}
 
 
@@ -93,7 +96,8 @@ def check(name, args, expect_code=(0, 1), audio_tracks=None):
         want, base = [], 0.0
         for s in j["segments"]:
             src = j["input"][s["file"]]
-            sel = [(t - s["start"] + base, h) for t, h in cached(frames, src)[0] if s["start"] - 5e-4 <= t < s["end"] - 5e-4]
+            late = FFMPEG_LATE.get(os.path.basename(src), 0)
+            sel = [(t - late - s["start"] + base, h) for t, h in cached(frames, src)[0] if s["start"] - 5e-4 <= t - late < s["end"] - 5e-4]
             want += sorted(sel)
             base += s["end"] - s["start"]
         if [h for _, h in want] != [h for _, h in got]:
@@ -129,14 +133,16 @@ def main():
     jobs = []
     good = ["h264_b.mp4", "h264_nob.mp4", "h264_open.mp4", "hevc_closed.mp4", "hevc_open.mp4", "av1.mp4", "vfr.mp4",
             "two_audio.mp4", "no_audio.mp4", "opus.mp4", "pcm.mov", "prores.mov", "ntsc.mp4", "long_gop.mp4", "subs.mp4", "rot90.mp4",
-            "fragmented.mp4", "fragmented_obs.mp4", "fragmented_neg.mp4"]
+            "fragmented.mp4", "fragmented_obs.mp4", "fragmented_neg.mp4", "fragmented_delay.mp4", "fragmented_vfr.mp4",
+            "fragmented_opus.mp4", "fragmented_pcm.mov", "fragmented_late_audio.mp4", "fragmented_late_video.mp4",
+            "fragmented_moov.mp4", "fragmented_tfdt_audio.mp4", "fragmented_tfdt_video.mp4"]
     good = [f for f in good if os.path.exists(os.path.join(MEDIA, f))] + sorted(f for f in os.listdir(MEDIA) if f.startswith("cam_") and "_cap" not in f)  # make_camera.py
     ranges = [("0", "3.2"), ("2.5", "7.3"), ("4.97", "5.6"), ("7.01", "11.9"), ("0.5", "0.53"), ("9.3", "60")]
     p = lambda f: os.path.join(MEDIA, f)
     for f in good:
         for a, b in ranges:
             for extra in ([], ["--exact"]):
-                jobs.append((f"{f} {a}-{b} {' '.join(extra)}", [p(f), "--in", a, "--out", b] + extra, (0, 1)))
+                jobs.append((f"{f} {a}-{b} {' '.join(extra)}", [p(f), "--in", a, "--out", b] + extra, (0, 1)) + ((1,) if f.startswith("fragmented") else ()))
         jobs.append((f"{f} sin metadatos", [p(f), "--in", "3", "--out", "6", "--strip-metadata"], (0, 1)))
         # Quitar el medio: dos y tres segmentos.
         closed = f != "h264_open.mp4" and f != "long_gop.mp4"
@@ -164,6 +170,9 @@ def main():
     jobs.append(("audio_corto.mp4 parte sin audio", [p("audio_corto.mp4"), "--in", "7"], (0, 1)))
     jobs.append(("audio_largo.mp4 avisa lo que sobra", [p("audio_largo.mp4")], (1,)))
     jobs.append(("subs.mp4 sin metadatos avisa los subtítulos", [p("subs.mp4"), "--strip-metadata"], (1,)))
+    for extra in ([], ["--exact"]):
+        jobs.append((f"fragmented_cut.mp4 avisa que falta el final {' '.join(extra)}", [p("fragmented_cut.mp4")] + extra, (1,), 1))
+        jobs.append((f"fragmented_cut.mp4 una parte {' '.join(extra)}", [p("fragmented_cut.mp4"), "--in", "2.5", "--out", "7.3"] + extra, (1,), 1))
     jobs.append(("rango vacío se rechaza", [p("h264_b.mp4"), "--in", "50", "--out", "60"], (2,)))
     jobs = [j for j in jobs if ONLY in j[0]]
     # Repartir por video, para que cada proceso aproveche su caché.

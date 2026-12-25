@@ -542,9 +542,9 @@ private:
     }
 
     void stsz(const OutTrack& t) {
-        u32 fixed = p_.movies[t.pieces[0].src]->tracks[t.pieces[0].track].fixed_size;
+        u32 fixed = p_.movies[t.pieces[0].src]->tracks[t.pieces[0].track].same_size();
         for (const Piece& q : t.pieces)
-            if (p_.movies[q.src]->tracks[q.track].fixed_size != fixed) fixed = 0;
+            if (p_.movies[q.src]->tracks[q.track].same_size() != fixed) fixed = 0;
         const Emitter::Open o = w_.begin(cc("stsz"));
         w_.u32v(0);
         w_.u32v(fixed);

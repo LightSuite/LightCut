@@ -79,6 +79,7 @@ struct FragPart {
     u32 dur = 0, size = 0, flags = 0, first_flags = 0, desc = 1;
     u8 bits = 0;        // 1 duración, 2 tamaño, 4 flags, 8 tiempo de composición por muestra
     u8 has_first = 0;
+    i64 pad = 0;        // lo que cambia la última muestra para que el siguiente empiece en su tfdt
 };
 
 struct Track {
@@ -102,14 +103,20 @@ struct Track {
     i64 end_pts = 0;
     u64 bytes = 0;
     bool data_missing = false;  // alguna muestra apunta fuera del archivo
+    // Las primeras `listed` muestras salen de las tablas y las demás, de los fragmentos.
+    u32 listed = 0;
+    bool listed_sync = false;  // las tablas no traen stss ni stps: todas son clave
+    i64 listed_pad = 0;        // como FragPart::pad, para la última de las tablas
+    i64 first_dts = 0;         // tfdt inicial; puede ser negativo
+    i32 cts_shift = 0;         // se suma al tiempo de composición y se resta al de decodificación
     bool fragmented = false, frag_cts = false;
-    i32 frag_shift = 0;  // compensación para dejar los tiempos de composición sin negativos
     std::vector<FragPart> frags;
     std::vector<CursorState> marks;
 
     bool is_video() const { return handler == cc("vide"); }
     bool is_audio() const { return handler == cc("soun"); }
     bool all_sync() const { return !has_stss && !has_stps; }
+    u32 same_size() const { return fragmented ? 0 : fixed_size; }  // el de todas las muestras; 0 = varía
 };
 
 struct Movie {
@@ -125,6 +132,7 @@ struct Movie {
     bool inconsistent = false;    // las tablas no coinciden entre sí; se usa lo común
     u64 index_bytes = 0;          // moov más moof: tamaño del índice que se recorre
     std::vector<u64> moofs;       // desplazamientos de moof mientras se abre
+    bool cut_short = false;       // fragmentado al que le falta el final: se usa lo que llegó a guardarse
 
     const Track& v() const { return tracks[size_t(video)]; }
     // Rango presentable del video, en ticks del video sobre el tiempo de película.

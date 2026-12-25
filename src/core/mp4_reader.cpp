@@ -29,7 +29,7 @@ Err read_table(Source& s, const Box& b, u32 width, Table& t) {
     return u64(t.n) * width <= b.len() - 8 ? Err::Ok : Err::Corrupt;
 }
 
-Err read_edits(Source& s, const Box& elst, std::vector<Edit>& out) {
+Err read_edits(Source& s, const Box& elst, bool fragmented, std::vector<Edit>& out) {
     u8 h[8];
     if (elst.len() < 8) return Err::Corrupt;
     if (!s.read(elst.body(), h, 8)) return Err::Read;
@@ -52,9 +52,10 @@ Err read_edits(Source& s, const Box& elst, std::vector<Edit>& out) {
         e.start = at;
         e.dur = i64(dur);
         e.media = media;
-        // Una única edición de duración 0 significa "hasta el final".
+        // Una única edición de duración 0 significa "hasta el final". Si hay fragmentos, también
+        // la última: al escribirla no se sabía cuánto iba a durar.
         if (!dur) {
-            if (n > 1 || media < 0) continue;
+            if (media < 0 || (n > 1 && !(fragmented && i + 1 == n))) continue;
             e.dur = kTimeMax;
         }
         out.push_back(e);
@@ -182,7 +183,11 @@ Err backed_samples(Source& s, const Track& t, u64& stts_total, u64& stsc_total) 
     return Err::Ok;
 }
 
-Err scan_track(Source& s, Track& t) {
+// Con cut_short, la pista termina en la primera muestra que ya no está en el archivo.
+Err scan_track(Source& s, Track& t, bool cut_short = false) {
+    t.marks.clear();
+    t.end_pts = 0;
+    t.data_missing = false;
     Cursor cur(s, t);
     Run r;
     u32 runs = 0;
@@ -191,8 +196,14 @@ Err scan_track(Source& s, Track& t) {
     for (;;) {
         const CursorState before = cur.state();
         if (!cur.next(r)) break;
+        if (cut_short && (r.off > s.size || u64(r.count) * r.size > s.size - r.off)) {
+            const u32 kept = r.off > s.size ? 0 : u32((s.size - r.off) / r.size);
+            t.count = r.index + kept;
+            cur.set(before);
+            if (!kept || !cur.next(r)) break;
+        }
         if (++runs % kRunsPerMark == 0) t.marks.push_back(before);
-        if (t.fragmented && r.count > kRunsPerMark) {
+        if (r.index >= t.listed && r.count > kRunsPerMark) {
             const CursorState after = cur.state();
             const u32 start_i = after.frag_i - r.count;
             for (u32 k = kRunsPerMark; k < r.count; k += kRunsPerMark) {
@@ -207,7 +218,7 @@ Err scan_track(Source& s, Track& t) {
         }
         if (first || r.cts < t.min_cts) t.min_cts = r.cts;
         if (first || r.cts > t.max_cts) t.max_cts = r.cts;
-        if (t.fragmented) {
+        if (r.index >= t.listed) {
             if (!r.key) any_nonsync = true;
             if (r.cts) t.frag_cts = true;
         }
@@ -217,10 +228,7 @@ Err scan_track(Source& s, Track& t) {
         if (r.off > s.size || bytes > s.size - r.off) t.data_missing = true;
     }
     if (cur.err() != Err::Ok) return cur.err();
-    if (t.fragmented) {
-        t.has_stss = any_nonsync;
-        t.has_stps = false;
-    }
+    if (any_nonsync) t.has_stss = true;
     t.duration = cur.state().dts;
     t.bytes = cur.state().bytes;
     return Err::Ok;
@@ -285,23 +293,21 @@ Err read_stbl(Source& s, Track& t, bool& inconsistent, bool fragmented) {
     }
     if (it.err() != Err::Ok) return it.err();
     if (!stsd.size) return Err::Corrupt;
-    // En MP4 fragmentado las tablas del moov están vacías: las muestras vienen de los moof.
-    if (fragmented) {
+    if (!has_size || !declared) {  // pista vacía, o sus muestras están en los fragmentos
+        if (!fragmented) return Err::Ok;
         t.stts = t.ctts = t.stss = t.stps = t.stsc = t.stco = t.stsz = Table{};
         t.fixed_size = 0;
-        t.size_bits = 32;
         t.has_stss = t.has_stps = false;
-        t.sdtp = 0;
-        t.groups.clear();
         return read_codec(s, t, stsd);
     }
-    if (!has_size || !declared) return Err::Ok;  // pista vacía
     if (!has_off || !t.stts.n || !t.stsc.n) return Err::Corrupt;
     if (const Err e = read_codec(s, t, stsd); e != Err::Ok) return e;
 
     u64 a, c;
     if (const Err e = backed_samples(s, t, a, c); e != Err::Ok) return e;
     t.count = u32(min_of<u64>(declared, min_of(a, c)));
+    t.listed = t.count;
+    t.listed_sync = t.all_sync();
     if (t.count != declared) inconsistent = true;
     if (!t.fixed_size && t.count > kMaxListed) return Err::TooLarge;
     if (const Err e = check_useless(s, t.stts, 8, false); e != Err::Ok) return e;
@@ -353,7 +359,7 @@ Err read_track(Source& s, const Box& trak, Track& t, bool& inconsistent, bool fr
     t.handler = rd32(h + 8);
     if (const Err e = check_dref(s, minf); e != Err::Ok) return e;
     if (find_box(s, trak.body(), trak.end(), cc("edts"), edts) && find_box(s, edts.body(), edts.end(), cc("elst"), elst))
-        if (const Err e = read_edits(s, elst, t.edits); e != Err::Ok) return e;
+        if (const Err e = read_edits(s, elst, fragmented, t.edits); e != Err::Ok) return e;
     if (t.edits.empty()) t.edits.push_back({0, kTimeMax, 0});
     return read_stbl(s, t, inconsistent, fragmented);
 }
@@ -376,14 +382,17 @@ Err scan_top(Source& s, Movie& m) {
         } else if (!b.size) {
             b.size = s.size - pos;
         }
-        if (b.size < b.hdr) return m.moov.size ? Err::Ok : Err::Corrupt;
-        if (b.size > s.size - pos) return m.moov.size ? Err::Ok : Err::NoIndex;  // archivo incompleto
+        if (b.size < b.hdr || b.size > s.size - pos) {  // archivo incompleto
+            m.cut_short = !m.moofs.empty();
+            return m.moov.size ? Err::Ok : b.size < b.hdr ? Err::Corrupt : Err::NoIndex;
+        }
         if (b.type == cc("ftyp") && !m.ftyp.size) m.ftyp = b;
         if (b.type == cc("moov") && !m.moov.size) { m.moov = b; m.index_bytes += b.size; }
         if (b.type == cc("moof")) { m.moofs.push_back(b.off); m.index_bytes += b.size; }
         if (b.type == cc("uuid") && b.len() <= kMaxUuid && m.top_uuid.size() < 16) m.top_uuid.push_back(b);
         if (b.type == cc("meta") || b.type == cc("udta")) m.top_meta_lost = true;
         pos += b.size;
+        if (k + 1 == kMaxTopBoxes && !m.moofs.empty()) return Err::TooLarge;  // sin callar los fragmentos que siguen
     }
     return m.moov.size ? Err::Ok : Err::NoIndex;
 }
@@ -443,6 +452,7 @@ void Cursor::bind(Source& s, const Track& t) {
     s_ = &s;
     t_ = &t;
     c_ = CursorState();
+    c_.dts = t.first_dts;
     err_ = Err::Ok;
     fpart_ = 0xFFFFFFFFu;
     ffirst_ = fhave_ = 0;
@@ -495,9 +505,7 @@ bool Cursor::next_frag(Run& r, u32 max) {
             if (p.bits & 2) { size = rd32(e + o); o += 4; }
             if (p.bits & 4) { flags = rd32(e + o); o += 4; }
             if (p.bits & 8) {
-                const i64 v = i64(i32(rd32(e + o))) + t_->frag_shift;
-                if (v < -0x7FFFFFFFll - 1 || v > 0x7FFFFFFFll) { fail(Err::Corrupt); return false; }
-                cts = i32(v);
+                cts = i32(rd32(e + o));
                 o += 4;
             }
         }
@@ -506,7 +514,9 @@ bool Cursor::next_frag(Run& r, u32 max) {
     };
     u32 dur = 0, size = 0, key = 0, n = 0;
     i32 cts = 0;
-    const u32 lim = min_of(max, min_of(q->count - c_.frag_i, t_->count - c_.i));
+    u32 lim = min_of(max, min_of(q->count - c_.frag_i, t_->count - c_.i));
+    const bool padded = q->pad && c_.frag_i + 1 == q->count;
+    if (q->pad && !padded) lim = min_of(lim, q->count - 1 - c_.frag_i);
     if (!width) {
         // Sin campos por muestra todas son iguales, salvo los flags de la primera.
         const u32 fl = (c_.frag_i == 0 && q->has_first) ? q->first_flags : q->flags;
@@ -529,11 +539,12 @@ bool Cursor::next_frag(Run& r, u32 max) {
             n++;
         }
     }
+    if (padded) dur = u32(dur + q->pad);
     r.index = c_.i;
     r.count = n;
     r.dts = c_.dts;
     r.dur = dur;
-    r.cts = cts;
+    r.cts = cts + t_->cts_shift;
     r.off = c_.off;
     r.size = size;
     r.desc = q->desc;
@@ -553,7 +564,7 @@ bool Cursor::next_frag(Run& r, u32 max) {
 bool Cursor::next(Run& r, u32 max) {
     if (err_ != Err::Ok || c_.i >= t_->count || !max) return false;
     if (!s_->spend(1)) return fail(Err::TooLarge);
-    if (t_->fragmented) return next_frag(r, max);
+    if (c_.i >= t_->listed) return next_frag(r, max);
     const u8* p;
     r.new_chunk = !c_.left;
     if (!c_.left) {
@@ -591,9 +602,15 @@ bool Cursor::next(Run& r, u32 max) {
         c_.cts = i32(rd32(p + 4));
     }
 
-    u32 n = min_of(max, min_of(t_->count - c_.i, min_of(c_.left, min_of(c_.stts_left, c_.ctts_left))));
-    r.key = t_->all_sync() ? 1 : 0;
-    if (!t_->all_sync()) {
+    const u32 rest = min_of(t_->listed, t_->count) - c_.i;
+    u32 n = min_of(max, min_of(rest, min_of(c_.left, min_of(c_.stts_left, c_.ctts_left))));
+    r.dur = c_.dur;
+    if (t_->listed_pad) {
+        if (c_.i + 1 == t_->listed) r.dur = u32(c_.dur + t_->listed_pad);
+        else n = min_of(n, t_->listed - 1 - c_.i);
+    }
+    r.key = t_->listed_sync ? 1 : 0;
+    if (!t_->listed_sync) {
         const u32 number = c_.i + 1;
         while (c_.next_sync < number && c_.stss_i < t_->stss.n) {
             if (!(p = stss_.at(c_.stss_i++))) return fail(Err::Read);
@@ -621,12 +638,11 @@ bool Cursor::next(Run& r, u32 max) {
     r.index = c_.i;
     r.count = n;
     r.dts = c_.dts;
-    r.dur = c_.dur;
-    r.cts = c_.cts;
+    r.cts = c_.cts + t_->cts_shift;
     r.off = c_.off;
     r.desc = c_.desc;
 
-    const u64 ticks = u64(n) * c_.dur, bytes = u64(n) * r.size;
+    const u64 ticks = u64(n) * r.dur, bytes = u64(n) * r.size;
     if (ticks > u64(kTimeMax) || bytes > u64(kTimeMax)) return fail(Err::Corrupt);
     c_.dts += i64(ticks);
     c_.bytes += bytes;
@@ -696,7 +712,7 @@ KeyKind key_kind(Source& s, const Track& t, const Run& r) {
 
 i64 Movie::begin_ticks() const {
     for (const Edit& e : v().edits)
-        if (e.media >= 0) return rescale(e.start, v().timescale, timescale);
+        if (e.media >= 0) return clamp_time(rescale(e.start, v().timescale, timescale) + max_of<i64>(0, v().first_dts - e.media));
     return 0;
 }
 
@@ -729,27 +745,43 @@ static Err read_trex(Source& s, const Box& b, Trex& t) {
     return Err::Ok;
 }
 
-// Suma los tamaños de las muestras de un trun que los trae por entrada.
-static Err sum_trun_sizes(Source& s, u64 first, u32 count, u32 esize, u32 at, u64& out) {
-    if (!s.spend(u64(count) + 64)) return Err::TooLarge;
-    u8 buf[4096];
-    const u32 per = u32(sizeof buf) / esize;
-    out = 0;
-    for (u32 i = 0; i < count;) {
-        const u32 n = min_of<u32>(per, count - i);
-        if (!s.read(first + u64(i) * esize, buf, size_t(n) * esize)) return Err::Read;
-        for (u32 k = 0; k < n; k++) {
-            const u32 v = rd32(buf + size_t(k) * esize + at);
-            if (u64(v) > u64(kTimeMax) - out) return Err::TooLarge;
-            out += v;
+// Suma lo que duran y ocupan las muestras de un trun. Al entrar, dur y size traen el valor común.
+struct TrunSum {
+    u64 ticks = 0, bytes = 0;
+    u32 last = 0;  // duración de la última
+};
+static Err sum_trun(Source& s, u64 first, u32 count, u32 width, u32 bits, u32 dur, u32 size, TrunSum& out) {
+    out = {u64(count) * dur, u64(count) * size, dur};
+    if (bits & 3) {
+        if (!s.spend(u64(count) + 64)) return Err::TooLarge;
+        out = {};
+        u8 buf[4096];
+        const u32 per = u32(sizeof buf) / width, size_at = bits & 1 ? 4 : 0;
+        for (u32 i = 0; i < count;) {
+            const u32 n = min_of(per, count - i);
+            if (!s.read(first + u64(i) * width, buf, size_t(n) * width)) return Err::Read;
+            for (const u8* e = buf; e < buf + size_t(n) * width; e += width) {
+                out.last = bits & 1 ? rd32(e) : dur;
+                out.ticks += out.last;
+                out.bytes += bits & 2 ? rd32(e + size_at) : size;
+            }
+            i += n;
         }
-        i += n;
     }
-    return Err::Ok;
+    return out.ticks > u64(kTimeMax) || out.bytes > u64(kTimeMax) ? Err::TooLarge : Err::Ok;
 }
 
 static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
     u64 total = 0;
+    struct Clock { i64 next = 0; u32 last = 0; };  // fin de lo leído y duración de su última muestra
+    std::vector<Clock> clocks(m.tracks.size());
+    for (size_t k = 0; k < m.tracks.size(); k++) {
+        const Track& t = m.tracks[k];
+        Run r;
+        if (!t.count) continue;
+        if (!sample_at(s, t, t.count - 1, r)) return Err::Corrupt;
+        clocks[k] = {t.duration, r.dur};
+    }
     for (const u64 moff : m.moofs) {
         u8 mh[16];
         if (!s.read(moff, mh, 8)) return Err::Read;
@@ -773,6 +805,8 @@ static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
             bool have_tfhd = false;
             size_t ti = 0;
             u64 base = 0, next_data = 0;
+            bool timed = false;
+            i64 tfdt = 0;
             u32 def_dur = 0, def_size = 0, def_flags = 0, def_desc = 1;
             BoxIter ci(s, b.body(), b.end());
             Box c;
@@ -827,6 +861,15 @@ static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
                     if (base > u64(kTimeMax)) return Err::Corrupt;
                     next_data = base;
                     have_tfhd = true;
+                } else if (c.type == cc("tfdt")) {
+                    u8 h[12];
+                    if (c.len() < 8) return Err::Corrupt;
+                    if (!s.read(c.body(), h, size_t(min_of<u64>(c.len(), sizeof h)))) return Err::Read;
+                    if (h[0] && c.len() < 12) return Err::Corrupt;
+                    // FFmpeg guarda aquí tiempos negativos: el arranque del códec de audio.
+                    tfdt = h[0] ? i64(rd64(h + 4)) : i64(rd32(h + 4));
+                    if (tfdt > kTimeMax || tfdt < -kTimeMax) return Err::Corrupt;
+                    timed = true;
                 } else if (c.type == cc("trun")) {
                     if (!have_tfhd || c.len() < 8) return Err::Corrupt;
                     u8 h[16];
@@ -866,16 +909,29 @@ static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
                     } else {
                         data = next_data;
                     }
-                    u64 bytes = 0;
-                    if (bits & 2) {
-                        if (const Err e = sum_trun_sizes(s, c.body() + hdr, cnt, esize, (bits & 1) ? 4 : 0, bytes); e != Err::Ok) return e;
-                    } else {
-                        bytes = u64(def_size) * cnt;
-                        if (bytes > u64(kTimeMax)) return Err::TooLarge;
-                    }
-                    next_data = data > u64(kTimeMax) - bytes ? u64(kTimeMax) : data + bytes;
+                    TrunSum sum;
+                    if (const Err e = sum_trun(s, c.body() + hdr, cnt, esize, bits, def_dur, def_size, sum); e != Err::Ok) return e;
+                    next_data = min_of(u64(kTimeMax), data + sum.bytes);
                     if (cnt) {
                         Track& t = m.tracks[ti];
+                        Clock& now = clocks[ti];
+                        if (timed && !t.count) {
+                            t.first_dts = now.next = tfdt;
+                        } else if (timed && tfdt != now.next) {
+                            // Un hueco lo ocupa la muestra anterior, como al convertir a tablas. Si el
+                            // fragmento dice empezar antes que ella, su hora no sirve.
+                            const i64 off = tfdt - now.next, dur = now.last + off;
+                            if (dur > 0xFFFFFFFFll) return Err::Corrupt;
+                            if (dur >= 0) {
+                                (t.frags.empty() ? t.listed_pad : t.frags.back().pad) = off;
+                                now.next = tfdt;
+                            } else {
+                                m.inconsistent = true;
+                            }
+                        }
+                        timed = false;
+                        now.next = clamp_time(now.next + i64(sum.ticks));
+                        now.last = sum.last;
                         FragPart p;
                         p.entry = c.body() + hdr;
                         p.data = data;
@@ -888,6 +944,7 @@ static Err parse_fragments(Source& s, Movie& m, const std::vector<Trex>& trex) {
                         p.desc = def_desc;
                         p.bits = u8(bits);
                         t.frags.push_back(p);
+                        if (cnt > 0xFFFFFFFFu - t.count) return Err::TooLarge;
                         t.count += cnt;
                         t.fragmented = true;
                     }
@@ -950,30 +1007,32 @@ static Err read_index(Source& s, Movie& m) {
         m.tracks.push_back(static_cast<Track&&>(t));
     }
     if (fragmented) {
-        if (!m.moofs.empty())
-            if (const Err e = parse_fragments(s, m, trex); e != Err::Ok) return e;
+        if (const Err e = parse_fragments(s, m, trex); e != Err::Ok) return e;
         std::vector<Track> kept;
         kept.reserve(m.tracks.size());
         for (Track& t : m.tracks) {
-            if (t.frags.empty()) { m.empty_tracks++; continue; }
-            if (const Err e = scan_track(s, t); e != Err::Ok) return e;
-            if (!t.count) { m.empty_tracks++; continue; }
-            if (t.min_cts < 0) {
-                if (t.min_cts < -0x7FFFFFFF) return Err::Corrupt;
-                t.frag_shift = -t.min_cts;
-                t.marks.clear();
-                t.min_cts = t.max_cts = 0;
-                t.end_pts = 0;
-                t.bytes = 0;
-                t.duration = 0;
-                t.data_missing = false;
-                t.frag_cts = false;
-                t.has_stss = t.has_stps = false;
-                if (const Err e = scan_track(s, t); e != Err::Ok) return e;
+            if (t.fragmented) {
+                t.sdtp = 0;  // solo describen las muestras de las tablas
+                t.groups.clear();
+                if (const Err e = scan_track(s, t, m.cut_short); e != Err::Ok) return e;
+                // Media Foundation muestra mal los tiempos de composición negativos. Decodificar
+                // antes los evita sin mover cuándo se ve cada fotograma.
+                if (t.min_cts < 0) {
+                    if (t.min_cts < -0x7FFFFFFF || i64(t.max_cts) - t.min_cts > 0x7FFFFFFF) return Err::Corrupt;
+                    t.cts_shift = -t.min_cts;
+                    t.min_cts = 0;
+                    t.max_cts += t.cts_shift;
+                    t.first_dts -= t.cts_shift;
+                    t.duration -= t.cts_shift;
+                    for (CursorState& st : t.marks) st.dts -= t.cts_shift;
+                    t.frag_cts = true;
+                }
             }
-            kept.push_back(static_cast<Track&&>(t));
+            if (t.count) kept.push_back(static_cast<Track&&>(t));
+            else m.empty_tracks++;
         }
         m.tracks.swap(kept);
+        if (m.tracks.empty()) return Err::Fragmented;
     }
     std::vector<u64>().swap(m.moofs);
     for (int pass = 0; pass < 2 && m.video < 0; pass++)

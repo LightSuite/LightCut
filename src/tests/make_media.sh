@@ -33,8 +33,24 @@ ff other_size.mp4    -f lavfi -i "testsrc2=size=640x360:rate=30:duration=4" -f l
 ff fragmented.mp4    -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov &
 ff fragmented_obs.mp4 -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov+default_base_moof &
 ff fragmented_neg.mp4 -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets &
+# Las opciones de OBS, con las pistas juntas y con una que empieza más tarde.
+OBS="-c copy -movflags frag_keyframe+empty_moov+delay_moov"
+ff fragmented_delay.mp4      -i "$D/h264_b.mp4" $OBS &
+ff fragmented_vfr.mp4        -i "$D/vfr.mp4" $OBS &
+ff fragmented_opus.mp4       -i "$D/opus.mp4" $OBS &
+ff fragmented_pcm.mov        -i "$D/pcm.mov" -map 0:v -map 0:a -write_tmcd 0 $OBS &
+ff fragmented_late_audio.mp4 -i "$D/h264_b.mp4" -itsoffset 0.3 -i "$D/h264_b.mp4" -map 0:v -map 1:a $OBS &
+ff fragmented_late_video.mp4 -itsoffset 0.3 -i "$D/h264_b.mp4" -i "$D/h264_b.mp4" -map 0:v -map 1:a $OBS &
+# El primer fragmento va en las tablas del moov.
+ff fragmented_moov.mp4       -i "$D/h264_b.mp4" -c copy -movflags frag_keyframe &
+# Sin lista de edición: el retraso solo está en el tfdt de cada pista.
+TFDT="-c copy -copyts -avoid_negative_ts disabled -movflags frag_keyframe+empty_moov+default_base_moof+frag_discont"
+ff fragmented_tfdt_audio.mp4 -i "$D/h264_b.mp4" -itsoffset 0.3 -i "$D/h264_b.mp4" -map 0:v -map 1:a $TFDT &
+ff fragmented_tfdt_video.mp4 -itsoffset 0.3 -i "$D/h264_b.mp4" -i "$D/h264_b.mp4" -map 0:v -map 1:a $TFDT &
 ff clip.mkv          -i "$D/h264_b.mp4" -c copy &
 ff same_a.mp4        -i "$D/h264_b.mp4" -t 6 -c copy &
 ff same_b.mp4        -ss 6 -i "$D/h264_b.mp4" -c copy -video_track_timescale 30000 &
 wait
+# Una grabación interrumpida: el último fragmento quedó a medias.
+[ -s "$D/fragmented_cut.mp4" ] || head -c $(($(stat -c %s "$D/fragmented_delay.mp4") * 7 / 10)) "$D/fragmented_delay.mp4" > "$D/fragmented_cut.mp4"
 ls "$D" | wc -l

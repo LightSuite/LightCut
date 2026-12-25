@@ -343,7 +343,7 @@ Err finish_track(const std::vector<Movie*>& mv, OutTrack& t, u32 ots) {
         const Track& s = mv[q.src]->tracks[q.track];
         if (const Err e = bytes_between(*mv[q.src], s, q.a, q.b, t.bytes); e != Err::Ok) return e;
         t.samples += q.b - q.a;
-        if (!s.fixed_size) listed += q.b - q.a;
+        if (!s.same_size()) listed += q.b - q.a;
         if (s.ctts.n || s.frag_cts || q.cts_add) t.ctts = true;
         i32 low = s.min_cts;
         if (q.b - q.a == 1) {
@@ -989,6 +989,7 @@ static Err build_plan(const std::vector<Movie*>& movies, const std::vector<Segme
     p.estimate = p.data + samples * 9 + 2048;
     for (const Movie* m : movies) {
         if (m->inconsistent) p.warnings |= kWarnInconsistent;
+        if (m->cut_short) p.warnings |= kWarnCutShort;
         if (m->top_meta_lost && !opt.strip) p.warnings |= kWarnTopMeta;
     }
     return Err::Ok;
@@ -1010,7 +1011,7 @@ Err can_join(Movie& a, Movie& b, JoinDiff& d) {
 }
 
 double FrameNav::mf_shift(const Movie& m, i64 t) {
-    if (m.v().edits.size() == 1) return m.seconds(map_video(m, t).toff);
+    if (m.v().edits.size() == 1 && !m.v().fragmented) return m.seconds(map_video(m, t).toff);
     double empty = 0;
     for (const Edit& e : m.v().edits)
         if (e.media < 0 && rescale(e.start, m.v().timescale, m.timescale) < t) empty += double(e.dur) / m.timescale;

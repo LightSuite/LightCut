@@ -129,6 +129,7 @@ std::vector<std::wstring> warning_texts(const Plan& p) {
     if (p.warnings & kWarnTables) r.push_back(tr(L"Se perderán tablas auxiliares del índice; el video y el audio no cambian.", L"Auxiliary index tables will be lost; video and audio are unchanged."));
     if (p.warnings & kWarnTopMeta) r.push_back(tr(L"Se perderán metadatos externos al índice del video.", L"Metadata stored outside the video index will be lost."));
     if (p.warnings & kWarnInconsistent) r.push_back(tr(L"El índice original tiene tablas que no coinciden; se usa solo lo que es seguro.", L"The original index has mismatched tables; only the safe part is used."));
+    if (p.warnings & kWarnCutShort) r.push_back(tr(L"La grabación se interrumpió y le falta el final; se usa lo que llegó a guardarse.", L"The recording was interrupted and its end is missing; what was saved is used."));
     if (p.warnings & kWarnEdits) r.push_back(tr(L"Una pista usa una edición compleja y no se copiará completa.", L"One track uses a complex edit and will not be copied in full."));
     if (p.warnings & kWarnJoinMeta) r.push_back(tr(L"La fecha, la ubicación y el título salen del primer video.", L"Date, location and title come from the first video."));
     return r;
