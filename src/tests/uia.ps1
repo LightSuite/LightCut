@@ -25,6 +25,17 @@ try {
         $r.SetValue(3.0); Start-Sleep -Milliseconds 200
         "manija de inicio tras SetValue(3): $($r.Current.Value) entre $($r.Current.Minimum) y $($r.Current.Maximum)"
         if ([math]::Abs($r.Current.Value - 3) -gt 0.05) { 'FALLA: no se movio'; $fail++ }
+        # Con una parte marcada aparece la barra que la mueve entera
+        $all = $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+        $s = @(Find ([Windows.Automation.ControlType]::Slider) ([Windows.Automation.RangeValuePattern]::Pattern))
+        if ($s.Count -ne 3) { 'FALLA: no aparecio la barra'; $fail++ }
+        else {
+            $v = $s | ForEach-Object { $_.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern) }
+            $len = $v[1].Current.Value - $v[0].Current.Value
+            $v[2].SetValue(1.0); Start-Sleep -Milliseconds 200
+            "barra tras SetValue(1): '$($s[2].Current.Name)'"
+            if ([math]::Abs($v[0].Current.Value - 1) -gt 0.05 -or [math]::Abs($v[1].Current.Value - $v[0].Current.Value - $len) -gt 0.05) { 'FALLA: la barra no conservo la duracion'; $fail++ }
+        }
     }
     $checks = @($all | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::CheckBox })
     $t = $checks[0].GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)

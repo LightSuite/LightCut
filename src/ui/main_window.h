@@ -43,7 +43,7 @@ public:
 
 private:
     enum class Screen : u8 { Empty, Edit, Join };
-    enum class Drag : u8 { None, In, Out, Head, Scroll };
+    enum class Drag : u8 { None, In, Out, Move, Head, Scroll };
     struct Note { std::wstring text; bool bad; };
 
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -69,7 +69,8 @@ private:
     const Movie& mov() const { return doc_->movie; }
     double sec(i64 t) const { return mov().seconds(t); }
     void set_marks(const Marks& m, bool undoable = true);
-    void go(i64 t);              // mover el cabezal y la vista previa
+    Marks moved(i64 t, i64 length) const;  // lo marcado, empezando en t
+    void go(i64 t, bool show = true);      // mover el cabezal y la vista previa
     void step_focus(int dir, bool key);
     void toggle_play();
     void replan();
@@ -136,6 +137,7 @@ private:
     Drag drag_ = Drag::None;
     Marks drag_start_;
     float drag_off_ = 0;
+    double drag_grab_ = 0;       // de dónde se tomó la barra, desde el inicio de lo marcado
     Rect preview_, tl_, tl_hit_, scroll_, data_, notes_rect_;
 
     std::vector<std::unique_ptr<Doc>> list_;

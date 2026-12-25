@@ -13,7 +13,7 @@ namespace lc {
 namespace {
 
 enum Id : int {
-    kOpen = 1, kUndo, kMore, kPrev, kPlay, kNext, kMarkIn, kMarkOut, kIn, kOut, kKeep, kRemove, kExact, kStrip, kCut,
+    kOpen = 1, kUndo, kMore, kPrev, kPlay, kNext, kMarkIn, kMarkOut, kIn, kOut, kMove, kKeep, kRemove, kExact, kStrip, kCut,
     kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin,
     kTxtFile = 40, kTxtInfo, kTxtIn, kTxtOut, kTxtLen, kTxtSize, kTxtNote, kTxtPreview, kTxtTitle, kTxtMore,
     kRows = 100,  // fila i: +0 texto, +1 subir, +2 bajar, +3 quitar
@@ -46,7 +46,13 @@ std::wstring fps_text(const Movie& m) {
     return s + L" fps";
 }
 
-bool is_handle(int id) { return id == kIn || id == kOut; }
+bool is_handle(int id) { return id == kIn || id == kOut || id == kMove; }
+
+// El límite entre fotogramas más cercano a t.
+i64 edge(const Movie& m, i64 t) {
+    const i64 f = FrameNav::frame_at(m, min_of(t, m.end_ticks() - 1)), e = FrameNav::frame_end(m, f);
+    return t - f < e - t ? f : e;
+}
 
 }  // namespace
 
@@ -185,9 +191,10 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         if (m == WM_LBUTTONDBLCLK && t && (id != pressed_ || t->kind == Kind::Primary)) return 0;
         pressed_ = id;
         if (t && t->kind == Kind::Handle && t->enabled) {
-            drag_ = id == kIn ? Drag::In : Drag::Out;
+            drag_ = id == kIn ? Drag::In : id == kOut ? Drag::Out : Drag::Move;
             drag_start_ = marks_;
-            drag_off_ = x - x_of(double(id == kIn ? marks_.in : marks_.out));
+            drag_off_ = id == kMove ? x : x - x_of(double(id == kIn ? marks_.in : marks_.out));
+            drag_grab_ = t_of(x) - double(marks_.in);
             focus_ = id;
             player_.pause();
         } else if (t && t->focusable()) {
@@ -221,15 +228,13 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSELEAVE: hover_ = 0; InvalidateRect(h_, nullptr, FALSE); return 0;
     case WM_LBUTTONUP: {
         const int id = down_;
+        if (drag_ == Drag::Move && drag_start_ == marks_) { drag_ = Drag::Head; drag_to(x); }  // solo fue un clic
         if (GetCapture() == h_) ReleaseCapture();
         if (id && hit(x, y) == id) command(id);
         return 0;
     }
     case WM_CAPTURECHANGED:
-        if (drag_ == Drag::In || drag_ == Drag::Out) {
-            if (!(drag_start_ == marks_)) undo_.push_back(drag_start_);
-            uia_value_changed(h_, this, drag_ == Drag::In ? kIn : kOut);
-        }
+        if ((drag_ == Drag::In || drag_ == Drag::Out || drag_ == Drag::Move) && !(drag_start_ == marks_)) undo_.push_back(drag_start_);
         drag_ = Drag::None;
         down_ = 0;
         refresh();
@@ -239,6 +244,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         GetCursorPos(&p);
         ScreenToClient(h_, &p);
         const Widget* t = LOWORD(l) == HTCLIENT ? find(hit(float(p.x) / s_, float(p.y) / s_)) : nullptr;
+        if (drag_ == Drag::Move || (drag_ == Drag::None && t && t->id == kMove && t->enabled)) { SetCursor(LoadCursorW(nullptr, IDC_SIZEALL)); return TRUE; }
         if (drag_ == Drag::In || drag_ == Drag::Out || (t && t->kind == Kind::Handle && t->enabled)) { SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); return TRUE; }
         if (t && t->kind == Kind::Drop) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
@@ -542,14 +548,26 @@ void MainWindow::set_marks(const Marks& m, bool undoable) {
     marks_ = m;
     done_text_.clear();
     replan();
+    const bool bar = find(kMove) != nullptr;
     refresh();
     uia_value_changed(h_, this, kIn);
     uia_value_changed(h_, this, kOut);
+    if (bar != (find(kMove) != nullptr)) uia_structure_changed(h_, this);
+    else if (bar) uia_value_changed(h_, this, kMove);
 }
 
-void MainWindow::go(i64 t) {
+Marks MainWindow::moved(i64 t, i64 length) const {
+    const Movie& m = mov();
+    const i64 a = m.begin_ticks(), b = m.end_ticks();
+    Marks k = marks_;
+    k.in = min_of(edge(m, max_of(a, min_of(t, b - length))), FrameNav::frame_at(m, b - 1));
+    k.out = max_of(edge(m, min_of(k.in + length, b)), FrameNav::frame_end(m, k.in));
+    return k;
+}
+
+void MainWindow::go(i64 t, bool show) {
     pos_ = max_of(mov().begin_ticks(), min_of(t, mov().end_ticks()));
-    follow(pos_);
+    if (show) follow(pos_);
     // Un milisegundo dentro del fotograma, para que el redondeo no muestre el anterior.
     player_.seek(max_of(0.0, sec(pos_) - FrameNav::mf_shift(mov(), pos_) + 0.001));
     invalidate({0, preview_.b(), 10000, kBottom});
@@ -602,6 +620,15 @@ void MainWindow::drag_to(float x) {
         drag_off_ = x;
         return;
     }
+    if (drag_ == Drag::Move) {
+        if (drag_start_ == marks_ && fabsf(x - drag_off_) * s_ < float(GetSystemMetrics(SM_CXDRAG))) return;
+        const Marks k = moved(i64(t_of(x) - drag_grab_), drag_start_.out - drag_start_.in);
+        if (k == marks_) return;
+        follow(k.in + i64(drag_grab_));  // la vista sigue al puntero: el inicio puede quedar fuera
+        set_marks(k, false);
+        go(k.in, false);
+        return;
+    }
     const i64 a = m.begin_ticks(), b = m.end_ticks();
     const i64 t = max_of(a, min_of(i64(t_of(drag_ == Drag::Head ? x : x - drag_off_)), b));
     if (drag_ == Drag::Head) { go(FrameNav::frame_at(m, min_of(t, b - 1))); return; }
@@ -610,13 +637,12 @@ void MainWindow::drag_to(float x) {
         k.in = FrameNav::frame_at(m, min_of(t, k.out - 1));
         if (!(k == marks_)) { set_marks(k, false); go(k.in); }
     } else {
-        const i64 f = FrameNav::frame_at(m, min_of(t, b - 1)), e = FrameNav::frame_end(m, f);
-        k.out = max_of(t - f < e - t ? f : e, FrameNav::frame_end(m, k.in));
+        k.out = max_of(edge(m, t), FrameNav::frame_end(m, k.in));
         if (!(k == marks_)) { set_marks(k, false); go(FrameNav::frame_at(m, k.out - 1)); }
     }
 }
 
-// Mueve la manija enfocada o, si no hay, el cabezal.
+// Mueve la manija o la barra enfocada o, si no hay, el cabezal.
 void MainWindow::step_focus(int dir, bool key) {
     if (screen_ != Screen::Edit || job_) return;
     player_.pause();
@@ -629,6 +655,17 @@ void MainWindow::step_focus(int dir, bool key) {
         const i64 t = key ? (dir > 0 && FrameNav::key(m, o, 1) <= o ? m.end_ticks() : FrameNav::key(m, o, dir))
                           : dir > 0 ? (o >= m.end_ticks() ? o : FrameNav::frame_end(m, o)) : FrameNav::frame_at(m, o - 1);
         if (t > marks_.in) { follow(t); set_marks({marks_.in, t, marks_.remove}); go(FrameNav::frame_at(m, t - 1)); }
+    } else if (focus_ == kMove && focus_ring_) {
+        const i64 len = marks_.out - marks_.in;
+        Marks k = marks_;
+        if (key) {
+            const i64 t = FrameNav::key(m, k.in, dir);
+            if (t + len <= m.end_ticks()) k = moved(t, len);
+        } else if (dir > 0 ? k.out < m.end_ticks() : k.in > m.begin_ticks()) {
+            k.in = FrameNav::step(m, k.in, dir);
+            k.out = dir > 0 ? FrameNav::frame_end(m, k.out) : FrameNav::frame_at(m, k.out - 1);
+        }
+        if (!(k == marks_)) { follow(k.in); set_marks(k); go(k.in); }
     } else {
         go(key ? FrameNav::key(m, pos_, dir) : FrameNav::step(m, pos_, dir));
     }
@@ -640,8 +677,9 @@ void MainWindow::uia_set(int id, double value) {
     const i64 t = i64(value * m.v().timescale + 0.5);
     Marks k = marks_;
     if (id == kIn) k.in = FrameNav::frame_at(m, max_of(m.begin_ticks(), min_of(t, k.out - 1)));
+    else if (id == kMove) k = moved(t, k.out - k.in);
     else k.out = max_of(FrameNav::frame_end(m, k.in), t >= m.end_ticks() ? m.end_ticks() : FrameNav::frame_at(m, t));
-    follow(id == kIn ? k.in : k.out);
+    follow(id == kOut ? k.out : k.in);
     set_marks(k);
 }
 
@@ -761,7 +799,8 @@ int MainWindow::hit(float x, float y) const {
         const Widget& w = wid_[i];
         if (w.kind == Kind::Text) continue;
         Rect r = w.r;
-        if (w.kind == Kind::Handle) r = {r.x - 4, r.y - 4, r.w + 8, r.h + 8};
+        if (w.id == kMove) r = {r.x, r.y - 4, r.w, r.h + 4};
+        else if (w.kind == Kind::Handle) r = {r.x - 4, r.y - 4, r.w + 8, r.h + 8};
         if (r.has(x, y)) return w.id;
     }
     return 0;
@@ -859,6 +898,21 @@ void MainWindow::layout_edit(float w, float h) {
         a.num = sec(t);
         a.lo = sec(k ? marks_.in : m.begin_ticks());
         a.hi = sec(k ? m.end_ticks() : marks_.out);
+        a.small_step = frame;
+        a.large_step = 1;
+        a.enabled = !busy;
+    }
+    // Barra para mover lo marcado entero. Si es angosta, se apoya sobre la parte alta de las manijas.
+    const bool whole = marks_.in <= m.begin_ticks() && marks_.out >= m.end_ticks();
+    float bx = max_of(tl_.x, x_of(double(marks_.in))), be = min_of(tl_.r(), x_of(double(marks_.out)));
+    if (!whole && be >= bx) {
+        if (be - bx < 28) { bx = (bx + be) / 2 - 14; be = bx + 28; }
+        Widget& a = add(kMove, Kind::Handle, {bx, tl_.y - 3, be - bx, 12}, L"");
+        a.name = tr(L"Mover lo marcado", L"Move the marked part");
+        a.value = clock(sec(marks_.in)) + tr(L" a ", L" to ") + clock(sec(marks_.out));
+        a.num = sec(marks_.in);
+        a.lo = sec(m.begin_ticks());
+        a.hi = sec(m.end_ticks() - (marks_.out - marks_.in));
         a.small_step = frame;
         a.large_step = 1;
         a.enabled = !busy;
@@ -1004,7 +1058,7 @@ void MainWindow::next_focus(int dir) {
         if (list_first_ != first) layout();
     }
     if (is_handle(focus_) && !find(focus_)) {  // la manija quedó fuera de la vista ampliada
-        follow(focus_ == kIn ? marks_.in : marks_.out);
+        follow(focus_ == kOut ? marks_.out : marks_.in);
         layout();
     }
     const int n = int(wid_.size());
@@ -1029,7 +1083,7 @@ bool MainWindow::key(WPARAM k) {
     const Widget* f = find(focus_);
     const bool edit = screen_ == Screen::Edit && !job_;
     if (k == VK_ESCAPE) {
-        if (drag_ == Drag::In || drag_ == Drag::Out) { const Marks b = drag_start_; set_marks(b, false); ReleaseCapture(); }
+        if (drag_ == Drag::In || drag_ == Drag::Out || drag_ == Drag::Move) { const Marks b = drag_start_; set_marks(b, false); ReleaseCapture(); }
         else if (job_) command(kCancel);
         else { focus_ring_ = false; InvalidateRect(h_, nullptr, FALSE); }
         return true;
@@ -1112,10 +1166,10 @@ void MainWindow::command(int id) {
     case kMenuSaveAs: if (plan_err_ == Err::Ok && screen_ != Screen::Empty) start_export(save_dialog()); return;
     case kMenuKeys:
         MessageBoxW(h_, tr(L"Espacio\tReproducir o pausar\nI / O\tMarcar inicio / fin\n← →\tUn fotograma\nMayús + ← →\tFotograma clave anterior o siguiente\n"
-                           L"Inicio / Fin\tIr al comienzo o al final\nCtrl + rueda\tAcercar la línea de tiempo\nRueda\tDesplazar la línea de tiempo\nTab\tRecorrer los controles; las flechas mueven la manija enfocada\n"
+                           L"Inicio / Fin\tIr al comienzo o al final\nCtrl + rueda\tAcercar la línea de tiempo\nRueda\tDesplazar la línea de tiempo\nTab\tRecorrer los controles; las flechas mueven la manija o la barra enfocada\n"
                            L"Ctrl + Z\tDeshacer\nCtrl + O\tAbrir\nCtrl + S\tCortar y guardar como\nEsc\tCancelar",
                            L"Space\tPlay or pause\nI / O\tMark start / end\n← →\tOne frame\nShift + ← →\tPrevious or next keyframe\n"
-                           L"Home / End\tGo to the beginning or end\nCtrl + wheel\tZoom the timeline\nWheel\tScroll the timeline\nTab\tMove between controls; arrows move the focused handle\n"
+                           L"Home / End\tGo to the beginning or end\nCtrl + wheel\tZoom the timeline\nWheel\tScroll the timeline\nTab\tMove between controls; arrows move the focused handle or bar\n"
                            L"Ctrl + Z\tUndo\nCtrl + O\tOpen\nCtrl + S\tCut and save as\nEsc\tCancel"), tr(L"Atajos de teclado", L"Keyboard shortcuts"), MB_OK);
         return;
     case kMenuAbout:
@@ -1280,6 +1334,7 @@ void MainWindow::paint_widget(const Widget& w) {
         if (hot) cv_.fill(w.r, 0xFFFFFF, 4, 0.18f);
         if (pal_.contrast) cv_.stroke(w.r, pal_.back, 4, 2);
         cv_.text(w.label, w.r, Font::Small, pal_.on_accent, Align::Center);
+        if (w.id == kMove) for (int i = -1; i < 2; i++) cv_.fill({w.r.x + w.r.w / 2 + float(i) * 4 - 0.5f, w.r.y + 3, 1, w.r.h - 6}, pal_.on_accent);
         break;
     case Kind::Text: break;
     }
@@ -1393,7 +1448,7 @@ void MainWindow::paint_timeline() {
         cv_.fill(clip(out, b), pal_.select, 0);
         const Rect gone = clip(in, out);
         const std::wstring t = tr(L"se quita", L"removed");
-        if (gone.w > cv_.measure(t, Font::Small) + 16) cv_.text(t, {gone.x, gone.y, gone.w, gone.h - 8}, Font::Small, pal_.muted, Align::Center);
+        if (gone.w > cv_.measure(t, Font::Small) + 16) cv_.text(t, {gone.x, gone.y + 6, gone.w, gone.h - 14}, Font::Small, pal_.muted, Align::Center);
     } else {
         cv_.fill(clip(in, out), pal_.select, 0);
     }
@@ -1443,8 +1498,9 @@ void MainWindow::paint_timeline() {
         cv_.fill({scroll_.x, scroll_.y + 2, scroll_.w, 4}, pal_.track, 2);
         cv_.fill({scroll_.x + at, scroll_.y + 1, max_of(len, 12.0f), 6}, pal_.muted, 3);
     } else {
-        const std::wstring k = keys_ok_ || !keys_.empty() ? tr(L"Las marcas bajas son fotogramas clave  ·  Ctrl + rueda acerca", L"Low ticks are keyframes  ·  Ctrl + wheel zooms")
+        std::wstring k = keys_ok_ || !keys_.empty() ? tr(L"Las marcas bajas son fotogramas clave  ·  Ctrl + rueda acerca", L"Low ticks are keyframes  ·  Ctrl + wheel zooms")
                                                           : tr(L"Todos los fotogramas son clave  ·  Ctrl + rueda acerca", L"Every frame is a keyframe  ·  Ctrl + wheel zooms");
+        if (find(kMove)) k += tr(L"  ·  Arrastra la barra de arriba para mover lo marcado", L"  ·  Drag the bar on top to move the marked part");
         cv_.text(k, {tl_.x, below, tl_.w, 14}, Font::Small, pal_.muted);
     }
 }
