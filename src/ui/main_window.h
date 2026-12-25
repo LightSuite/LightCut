@@ -70,6 +70,7 @@ private:
     double sec(i64 t) const { return mov().seconds(t); }
     void set_marks(const Marks& m, bool undoable = true);
     Marks moved(i64 t, i64 length) const;  // lo marcado, empezando en t
+    i64 mark_at(int id) const;             // dónde pondrían la marca los botones de inicio y fin
     void go(i64 t, bool show = true);      // mover el cabezal y la vista previa
     void step_focus(int dir, bool key);
     void toggle_play();

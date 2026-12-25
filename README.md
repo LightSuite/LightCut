@@ -8,7 +8,8 @@ Un solo .exe portable para Windows 10 22H2 y 11 de 64 bits. Sin instalación, re
 ## Uso
 
 1. Suelta un video en la ventana.
-2. Marca el inicio y el fin: arrastra las manijas o usa **I** y **O**. Para mover lo marcado sin cambiar su duración,
+2. Busca en el video dónde empezar y pulsa **Empezar aquí**; luego, dónde terminar y pulsa **Terminar aquí**.
+   También puedes arrastrar las manijas de la línea de tiempo. Para mover lo marcado sin cambiar su duración,
    arrastra la barra que une las manijas.
 3. Pulsa **Cortar**. El resultado queda junto al original, que nunca se modifica.
 
@@ -25,7 +26,7 @@ VLC y Películas y TV lo muestran igual, y lo oculto **sigue dentro del archivo*
 | Tecla | Acción |
 |---|---|
 | Espacio | Reproducir o pausar |
-| I, O | Marcar inicio, marcar fin |
+| I, O | Empezar o terminar en el fotograma que ves |
 | ← → | Un fotograma (con Mayús, fotograma clave) |
 | Tab | Recorrer los controles; las flechas mueven la manija o la barra enfocada |
 | Ctrl + rueda | Acercar la línea de tiempo |

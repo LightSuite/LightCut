@@ -123,7 +123,7 @@ Mediana de 7 ejecuciones con `bench.py` y `bench_ui.py`; el archivo de origen ya
 
 | Qué | Límite | Medido |
 |---|---|---|
-| Tamaño del .exe | 500 KB (meta: 250 KB) | 244,5 KB |
+| Tamaño del .exe | 500 KB (meta: 250 KB) | 246,5 KB |
 | Ventana vacía lista | 150 ms | 58 ms (51–78) |
 | Memoria privada con la ventana vacía | 10 MB | 5,6 MB |
 | Video de 2 h: del arranque a la línea de tiempo | 300 ms | 123 ms (109–141) |
@@ -139,7 +139,8 @@ Código escrito con Claude Opus 5.6. Lo revisaron dos agentes que no lo escribie
 - **Motor e interfaz, Claude Opus 5.6:** 15 hallazgos y 10 más en la segunda vuelta, todos corregidos. Las correcciones de la segunda vuelta pasaron las pruebas, pero nadie más las revisó. Los más graves: quitar una parte podía repetir el comienzo, unir no miraba la orientación y `--json` podía reemplazar un archivo.
 - **Seguridad del lector, Claude Fable 5.2:** 9 hallazgos y una regresión en la segunda vuelta, corregidos. Sin corrupción de memoria ni forma de tocar el original; varios archivos pequeños podían congelar la app.
 
-La barra que mueve la selección es posterior a esas revisiones: tiene pruebas de ventana y de UI Automation, no revisión ajena.
+La barra que mueve la selección y los botones «Empezar aquí» y «Terminar aquí» son posteriores a esas revisiones: tienen pruebas de
+ventana y de UI Automation, no revisión ajena.
 
 Videos reales: 100 cortes al azar sobre 25 archivos H.264 de grabador de pantalla y de editor (720p a 1440p, 30, 59,94 y 60 fps,
 horizontales y verticales). Salieron 99, con fotogramas idénticos y audio a menos de 0,02 ms; el otro no tenía clave y se rechazó bien.

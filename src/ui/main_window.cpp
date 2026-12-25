@@ -565,6 +565,11 @@ Marks MainWindow::moved(i64 t, i64 length) const {
     return k;
 }
 
+i64 MainWindow::mark_at(int id) const {
+    const i64 t = min_of(pos_, mov().end_ticks() - 1);
+    return id == kMarkIn ? FrameNav::frame_at(mov(), t) : FrameNav::frame_end(mov(), t);
+}
+
 void MainWindow::go(i64 t, bool show) {
     pos_ = max_of(mov().begin_ticks(), min_of(t, mov().end_ticks()));
     if (show) follow(pos_);
@@ -867,10 +872,12 @@ void MainWindow::layout_edit(float w, float h) {
 
     // Reproducción
     float y = preview_.b() + 8;
-    const wchar_t *mi = tr(L"Marcar inicio  (I)", L"Mark start  (I)"), *mf = tr(L"Marcar fin  (O)", L"Mark end  (O)");
-    const float cx = w / 2, wi = width(mi, 28), wf = width(mf, 28);
+    const wchar_t *mi = tr(L"Empezar aquí  (I)", L"Start here  (I)"), *mf = tr(L"Terminar aquí  (O)", L"End here  (O)");
+    const float cx = w / 2, wi = width(mi, 44), wf = width(mf, 44);
     const bool can_play = ps == PlayerState::Ready && !busy;
-    add(kMarkIn, Kind::Button, {kMargin, y, wi, 32}, mi).enabled = !busy;
+    Widget& bi = add(kMarkIn, Kind::Button, {kMargin, y, wi, 32}, mi, L"[");
+    bi.name = tr(L"Empezar aquí: lo marcado empezará en el fotograma que ves", L"Start here: the marked part will start at the frame you see");
+    bi.enabled = !busy;
     Widget& pv = add(kPrev, Kind::Icon, {cx - 66, y, 40, 32}, L"", kIcoPrev);
     pv.name = tr(L"Fotograma anterior", L"Previous frame");
     pv.enabled = !busy;
@@ -880,7 +887,9 @@ void MainWindow::layout_edit(float w, float h) {
     Widget& nx = add(kNext, Kind::Icon, {cx + 26, y, 40, 32}, L"", kIcoNext);
     nx.name = tr(L"Fotograma siguiente", L"Next frame");
     nx.enabled = !busy;
-    add(kMarkOut, Kind::Button, {right - wf, y, wf, 32}, mf).enabled = !busy;
+    Widget& bf = add(kMarkOut, Kind::Button, {right - wf, y, wf, 32}, mf, L"]");
+    bf.name = tr(L"Terminar aquí: lo marcado terminará en el fotograma que ves", L"End here: the marked part will end at the frame you see");
+    bf.enabled = !busy;
 
     // Línea de tiempo
     y += 38;
@@ -892,7 +901,7 @@ void MainWindow::layout_edit(float w, float h) {
         const i64 t = k ? marks_.out : marks_.in;
         const float x = x_of(double(t));
         if (x < tl_.x - 1 || x > tl_.r() + 1) continue;  // fuera de la vista ampliada
-        Widget& a = add(k ? kOut : kIn, Kind::Handle, {k ? x : x - 14, tl_.y - 3, 14, tl_.h + 6}, k ? tr(L"F", L"E") : tr(L"I", L"S"));
+        Widget& a = add(k ? kOut : kIn, Kind::Handle, {k ? x : x - 14, tl_.y - 3, 14, tl_.h + 6}, k ? L"]" : L"[");
         a.name = k ? tr(L"Fin", L"End") : tr(L"Inicio", L"Start");
         a.value = clock(sec(t));
         a.num = sec(t);
@@ -1165,10 +1174,10 @@ void MainWindow::command(int id) {
     case kJoin: if (plan_err_ == Err::Ok) start_export(free_name(list_[0]->path, tr(L"unido", L"joined"))); return;
     case kMenuSaveAs: if (plan_err_ == Err::Ok && screen_ != Screen::Empty) start_export(save_dialog()); return;
     case kMenuKeys:
-        MessageBoxW(h_, tr(L"Espacio\tReproducir o pausar\nI / O\tMarcar inicio / fin\n← →\tUn fotograma\nMayús + ← →\tFotograma clave anterior o siguiente\n"
+        MessageBoxW(h_, tr(L"Espacio\tReproducir o pausar\nI / O\tEmpezar / terminar en el fotograma que ves\n← →\tUn fotograma\nMayús + ← →\tFotograma clave anterior o siguiente\n"
                            L"Inicio / Fin\tIr al comienzo o al final\nCtrl + rueda\tAcercar la línea de tiempo\nRueda\tDesplazar la línea de tiempo\nTab\tRecorrer los controles; las flechas mueven la manija o la barra enfocada\n"
                            L"Ctrl + Z\tDeshacer\nCtrl + O\tAbrir\nCtrl + S\tCortar y guardar como\nEsc\tCancelar",
-                           L"Space\tPlay or pause\nI / O\tMark start / end\n← →\tOne frame\nShift + ← →\tPrevious or next keyframe\n"
+                           L"Space\tPlay or pause\nI / O\tStart / end at the frame you see\n← →\tOne frame\nShift + ← →\tPrevious or next keyframe\n"
                            L"Home / End\tGo to the beginning or end\nCtrl + wheel\tZoom the timeline\nWheel\tScroll the timeline\nTab\tMove between controls; arrows move the focused handle or bar\n"
                            L"Ctrl + Z\tUndo\nCtrl + O\tOpen\nCtrl + S\tCut and save as\nEsc\tCancel"), tr(L"Atajos de teclado", L"Keyboard shortcuts"), MB_OK);
         return;
@@ -1198,12 +1207,12 @@ void MainWindow::command(int id) {
     case kPrev: player_.pause(); go(FrameNav::step(m, pos_, -1)); return;
     case kNext: player_.pause(); go(FrameNav::step(m, pos_, 1)); return;
     case kMarkIn: {
-        const i64 t = FrameNav::frame_at(m, min_of(pos_, m.end_ticks() - 1));
+        const i64 t = mark_at(id);
         set_marks({t, t < marks_.out ? marks_.out : m.end_ticks(), marks_.remove});
         return;
     }
     case kMarkOut: {
-        const i64 t = FrameNav::frame_end(m, min_of(pos_, m.end_ticks() - 1));
+        const i64 t = mark_at(id);
         set_marks({t > marks_.in ? marks_.in : m.begin_ticks(), t, marks_.remove});
         return;
     }
@@ -1299,7 +1308,12 @@ void MainWindow::paint_widget(const Widget& w) {
         }
         if (w.kind == Kind::Icon) { cv_.text(w.icon, w.r, Font::Icon, w.enabled ? pal_.text : pal_.contrast ? pal_.off : pal_.line, Align::Center); break; }
         Rect t = w.r;
-        if (w.icon) { cv_.text(w.icon, {w.r.x + 10, w.r.y, 20, w.r.h}, Font::Icon, ink, Align::Center); t = {w.r.x + 34, w.r.y, w.r.w - 44, w.r.h}; }
+        if (w.id == kMarkIn || w.id == kMarkOut) {  // la misma manija que mueve en la línea de tiempo
+            const Rect a = {w.r.x + 12, w.r.y + 6, 12, w.r.h - 12};
+            cv_.fill(a, w.enabled ? pal_.accent : pal_.off, 3);
+            cv_.text(w.icon, a, Font::Small, pal_.on_accent, Align::Center);
+            t = {w.r.x + 32, w.r.y, w.r.w - 40, w.r.h};
+        } else if (w.icon) { cv_.text(w.icon, {w.r.x + 10, w.r.y, 20, w.r.h}, Font::Icon, ink, Align::Center); t = {w.r.x + 34, w.r.y, w.r.w - 44, w.r.h}; }
         cv_.text(w.label, t, Font::Body, ink, w.icon ? Align::Left : Align::Center);
         break;
     }
@@ -1492,6 +1506,19 @@ void MainWindow::paint_timeline() {
         cv_.triangle(px, tl_.y - 8, 6, pal_.text);
     }
 
+    // Al apuntar a «Empezar aquí» o «Terminar aquí» se ve dónde quedaría la manija.
+    const Widget* aim = find(hover_ ? hover_ : focus_ring_ ? focus_ : 0);
+    if (aim && (!aim->enabled || (aim->id != kMarkIn && aim->id != kMarkOut))) aim = nullptr;
+    const bool start = aim && aim->id == kMarkIn;
+    const i64 to = aim ? mark_at(aim->id) : 0;
+    if (aim && double(to) >= v0_ && double(to) <= v1_) {
+        const float x = x_of(double(to));
+        const Rect r = {start ? x - 14 : x, tl_.y - 3, 14, tl_.h + 6};
+        cv_.fill(r, pal_.surface, 4);
+        cv_.stroke(r, pal_.accent, 4, 2);
+        cv_.text(start ? L"[" : L"]", r, Font::Small, pal_.text, Align::Center);
+    }
+
     const float below = tl_.b() + 5;
     if (scroll_.w > 0) {
         const float len = float((v1_ - v0_) / (b - a)) * scroll_.w, at = float((v0_ - a) / (b - a)) * scroll_.w;
@@ -1500,8 +1527,10 @@ void MainWindow::paint_timeline() {
     } else {
         std::wstring k = keys_ok_ || !keys_.empty() ? tr(L"Las marcas bajas son fotogramas clave  ·  Ctrl + rueda acerca", L"Low ticks are keyframes  ·  Ctrl + wheel zooms")
                                                           : tr(L"Todos los fotogramas son clave  ·  Ctrl + rueda acerca", L"Every frame is a keyframe  ·  Ctrl + wheel zooms");
-        if (find(kMove)) k += tr(L"  ·  Arrastra la barra de arriba para mover lo marcado", L"  ·  Drag the bar on top to move the marked part");
-        cv_.text(k, {tl_.x, below, tl_.w, 14}, Font::Small, pal_.muted);
+        if (aim) k = (start ? tr(L"Lo marcado empezará en el fotograma que ves: ", L"The marked part will start at the frame you see: ")
+                            : tr(L"Lo marcado terminará en el fotograma que ves: ", L"The marked part will end at the frame you see: ")) + clock(sec(to));
+        else if (find(kMove)) k += tr(L"  ·  Arrastra la barra de arriba para mover lo marcado", L"  ·  Drag the bar on top to move the marked part");
+        cv_.text(k, {tl_.x, below, tl_.w, 14}, Font::Small, aim ? pal_.text : pal_.muted);
     }
 }
 
