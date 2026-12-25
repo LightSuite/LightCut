@@ -23,6 +23,7 @@ public:
     void play();
     void pause();
     bool playing() const;
+    bool ended() const;
     void seek(double seconds);  // agrupa: si hay uno en curso, queda solo el último
     double time() const;
     void resized();

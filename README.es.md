@@ -20,7 +20,7 @@ este código: `gh attestation verify LightCut.exe --repo LightSuite/LightCut`.
 1. Suelta un video en la ventana.
 2. Busca en el video dónde empezar y pulsa **Empezar aquí**; luego, dónde terminar y pulsa **Terminar aquí**.
    También puedes arrastrar las manijas de la línea de tiempo. Para mover lo marcado sin cambiar su duración,
-   arrastra la barra que une las manijas.
+   arrastra la barra que une las manijas. Con **Bucle** activado, el video vuelve a empezar solo al terminar.
 3. Pulsa **Cortar**. El resultado queda junto al original, que nunca se modifica.
 
 Con **Quitar lo marcado** se elimina una parte del medio. Suelta varios videos a la vez para unirlos.

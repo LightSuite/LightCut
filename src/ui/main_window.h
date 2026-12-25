@@ -71,6 +71,7 @@ private:
     void set_marks(const Marks& m, bool undoable = true, i64 length = 0);
     Marks moved(i64 t) const;    // lo marcado, empezando en t
     bool whole() const { return marks_.in <= mov().begin_ticks() && marks_.out >= mov().end_ticks(); }
+    i64 restart_ticks() const { return marks_.remove ? mov().begin_ticks() : marks_.in; }
     i64 mark_at(int id) const;             // dónde pondrían la marca los botones de inicio y fin
     void go(i64 t, bool show = true);      // mover el cabezal y la vista previa
     void step_focus(int dir, bool key);
@@ -132,6 +133,7 @@ private:
     i64 length_ = 0;             // duración pedida: al moverse, los fotogramas irregulares no la van cambiando
     std::vector<Marks> undo_;
     i64 pos_ = 0;
+    bool loop_pending_ = false;  // esperando que termine la búsqueda para repetir
     double v0_ = 0, v1_ = 1;
     Plan plan_;
     Err plan_err_ = Err::Ok;

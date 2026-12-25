@@ -201,6 +201,7 @@ void Player::on_event(WPARAM event, LPARAM generation) {
 void Player::play() { if (state_ == PlayerState::Ready) engine_->Play(); }
 void Player::pause() { if (state_ == PlayerState::Ready && !engine_->IsPaused()) engine_->Pause(); }
 bool Player::playing() const { return state_ == PlayerState::Ready && !engine_->IsPaused() && !engine_->IsEnded(); }
+bool Player::ended() const { return state_ == PlayerState::Ready && engine_->IsEnded(); }
 double Player::time() const { return state_ == PlayerState::Ready ? engine_->GetCurrentTime() : -1; }
 
 void Player::seek(double seconds) {
