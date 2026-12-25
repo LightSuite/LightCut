@@ -541,6 +541,12 @@ Err Builder::other_track(u32 tmpl) {
         p.dropped.push_back(t0.handler);
         return Err::Ok;
     }
+    // Muestras que no duran nada, como las de reparación de GoPro: no hay instante donde ponerlas.
+    if (t0.count && t0.end_pts <= 0) {
+        p.warnings |= kWarnTrackDropped;
+        p.dropped.push_back(t0.codec.fourcc);
+        return Err::Ok;
+    }
     OutTrack t;
     t.tmpl = tmpl;
     i64 org = 0, end = 0;

@@ -316,7 +316,7 @@ def gopro(path, codec, sec=12, chapter=0, size=(1280, 720), kbps=0):
               Track("soun", 48000, a["entry"], au, SMHD, "GoPro AAC", chunk=1.0),
               Track("tmcd", 60000, tc, [(u32(123456 + chapter * n), 0, 0, end, True)], gm(box("tmcd", full("tcmi", 0, bytes(18)))), "GoPro TCD"),
               Track("meta", 60000, box("gpmd", bytes(6), u16(1), bytes(4)), met, gm(box("gpmd", bytes(4))), "GoPro MET", chunk=1.0),
-              Track("fdsc", 60000, box("fdsc", bytes(6), u16(1), bytes(4)), [(b"GP" + u16(i) + rnd.randbytes(12) + SECRET, i * 60060, i * 60060, min(60060, end - i * 60060), True) for i in range(len(met))], gm(), "GoPro SOS", chunk=1.0)]
+              Track("fdsc", 60000, box("fdsc", bytes(6), u16(1), bytes(4)), [(b"GP" + u16(i) + rnd.randbytes(12) + SECRET, 0, 0, 0, True) for i in range(n)], gm(), "GoPro SOS")]  # así las escribe: sin duración
     tail = box("udta", box("FIRM", b"H22.01.02.01.00"), box("LENS", SECRET), box("CAME", SECRET + bytes(4)), box("SETT", bytes(8)), box("MUID", SECRET + bytes(20)),
                box("GPMF", nest(b"DEVC", gpmf(b"DVNM", b"c", 1, [b"Global Settings"]), gpmf(b"CASN", b"c", 1, [b"C3461" + SECRET]))))
     write(path, (b"mp41", u32(0x20130821), b"mp41"), mts, tracks, tail, big=True)

@@ -77,6 +77,7 @@ std::wstring track_kind(u32 h) {
     case cc("tmcd"): return tr(L"código de tiempo", L"timecode");
     case cc("text"): case cc("sbtl"): case cc("subt"): case cc("clcp"): return tr(L"subtítulos", L"subtitles");
     case cc("meta"): return tr(L"datos de la cámara", L"camera data");
+    case cc("fdsc"): return tr(L"datos internos de reparación de GoPro", L"internal GoPro repair data");
     }
     return tr(L"datos auxiliares", L"auxiliary data");
 }

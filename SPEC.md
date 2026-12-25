@@ -107,6 +107,7 @@ Consecuencias en LightCut:
 - Vista previa: si el archivo retrasa una pista con un hueco inicial, Media Foundation la reproduce sin ese retraso. El corte sí lo conserva.
 - Memoria con vista previa: la mayor parte es del decodificador de Windows y del controlador de video, fuera del control de la app.
 - Sensores: si una pista de datos termina antes que su parte, su último dato se mantiene hasta el siguiente. En pistas de datos con `ctts`, que no se conocen en cámaras, el empalme puede correrse unas décimas.
+- GoPro: la pista `fdsc`, que la cámara usa para reparar grabaciones dañadas, no se conserva porque sus muestras no tienen duración. Se avisa.
 - Unir se rechaza si un subtítulo en la escala de FFmpeg (1.000.000) termina más de 71 minutos antes que su video.
 - GCC 15.2 falla con LTO en varias particiones: se usa `-flto-partition=one`.
 
@@ -165,7 +166,13 @@ En un empalme puede faltar hasta un paquete de audio (unos 23 ms).
 
 Cámaras: siete archivos fabricados con la estructura de iPhone (HEVC de 10 bits HLG con Dolby Vision 8.4 declarado, sonido espacial, `mebx`),
 Android (velocidad variable, `mett`) y GoPro (`gpmd`, `tmcd`, `fdsc`), más dos capítulos para unir: 126 de 126 cortes. Con sensores,
-subtítulos y 150 cortes al azar: 256 de 256; la versión anterior pasaba 111. No reemplazan a grabaciones originales, que siguen sin probarse.
-Tampoco se probó la vista previa de HEVC: el equipo de pruebas no tiene la extensión de Windows, y la app lo explica y deja cortar.
+subtítulos y 150 cortes al azar: 256 de 256; la versión anterior a esos arreglos pasaba 91.
+
+Grabaciones reales: las muestras públicas de GoPro HERO5, HERO6, HERO7, HERO8 y MAX (`gopro/gpmf-parser`, H.264, 480p, 10 a 35 s): 90 de 90
+cortes, 69 de 69 comprobaciones de sensores y datos privados, y 6 uniones entre modelos compatibles; las otras 14 se rechazan por resolución o
+configuración distinta. Con ellas se vio que `fdsc` se perdía sin aviso, y que el atraso de sensores tras un empalme ocurría en las cinco.
+Ventana: 3 semillas, unas 30.000 acciones y 13 exportaciones sin fallas. Los videos no están en el repositorio.
+
+Sin probar: grabaciones reales de iPhone y Android, HEVC real de cualquier cámara, capítulos reales de GoPro y la vista previa de HEVC: el equipo de pruebas no tiene la extensión de Windows, y la app lo explica y deja cortar.
 
 Matriz de cortes: 302 de 302, desfase de audio máximo de 0,042 ms. Fuzzing: 1.000.000 de archivos dañados sin fallas con ASan y UBSan.

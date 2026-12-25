@@ -85,7 +85,7 @@ struct Plan {
     u64 data = 0;
     u64 estimate = 0;  // tamaño total aproximado
     u32 warnings = 0;
-    std::vector<u32> dropped;  // handler de cada pista que no se conserva
+    std::vector<u32> dropped;  // handler de cada pista que no se conserva, o su formato si no dura nada
     JoinDiff diff;
     double seconds() const { return mts ? double(movie_dur) / mts : 0; }
 };

@@ -139,6 +139,9 @@ def check(job):
                     hole = {x[2] for x in y["seen"] if x[0] >= g["end"] and x[1] <= h["start"]} - {x[2] for x in y["seen"] if x[1] <= g["end"] or x[0] >= h["start"]}
                     if any(x[2] in hole for x in t["seen"]):
                         bad.append(f"{what}: se oye algo de la parte quitada")
+        silent = [x["kind"][1].decode() for x in left if not x["seen"] or any(g["start"] < z[1] and z[0] < g["end"] for i, g in enumerate(segs) if src[g["file"]] is a for z in x["seen"])]
+        if not strip and len(silent) > len(j["lost_tracks"]):
+            bad.append(f"se pierde sin aviso: {silent}, avisadas {j['lost_tracks']}")
         gone = [x["kind"][1].decode() for x in left]
         return name, bad, f"{len(o.tracks)} pistas" + (f", sin {'/'.join(gone)}" if gone else "") + f", código {r.returncode} {j.get('warnings', '')}"
 
