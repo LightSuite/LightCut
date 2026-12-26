@@ -133,7 +133,7 @@ Every change is checked by comparing each output frame with the original, measur
 | Not supported | MKV, AVI, protected (DRM) MP4, effects and re-encoding the video |
 | Saving with another volume | Mono, stereo or 5.1 sound that Windows can decode |
 
-Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC. Real iPhone and Android recordings have not been tested yet: if one fails, please [open an issue](https://github.com/LightSuite/LightCut/issues/new/choose).
+Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC.
 
 ## Screenshots
 
