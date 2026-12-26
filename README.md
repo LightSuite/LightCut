@@ -146,6 +146,9 @@ Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with gener
 <p align="center">
   <img src="docs/screenshots/join.png" alt="Joining two videos" width="820">
 </p>
+<p align="center">
+  <img src="docs/screenshots/shortcuts.png" alt="The page with all the keyboard shortcuts" width="820">
+</p>
 
 ## Building
 
