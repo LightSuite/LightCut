@@ -15,6 +15,7 @@ struct Cli {
     bool automatic = false;  // false: abrir la ventana
     bool help = false, version = false;
     bool exact = false, strip = false, dry_run = false;
+    double gain = 0;  // dB; 0 = copiar el sonido
     std::vector<std::wstring> files;
     std::vector<CliSegment> segments;  // completado: todo archivo tiene al menos uno
     std::wstring output, json;

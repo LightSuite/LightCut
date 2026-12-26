@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include "../core/mp4_writer.h"
+#include "../core/new_sound.h"
 
 using namespace lc;
 
@@ -43,7 +43,58 @@ static std::vector<u8> load(const char* path) {
     return v;
 }
 
-static long g_opened, g_planned, g_written;
+static long g_opened, g_planned, g_written, g_sounds;
+
+struct CountPcm final : PcmSink {
+    u64 n = 0;
+    bool pcm(const i16*, size_t frames) override { n += frames; return true; }
+};
+
+// Lo que hace la app al guardar con otro volumen, con un decodificador y un codificador inventados.
+static const char* new_sound(Plan& p, MemSource& side, std::vector<u8>& bytes, Movie& extra, Rng& r) {
+    expect_new_sound(p);
+    for (size_t i = 0; i < p.tracks.size(); i++) {
+        if (!p.movies[0]->tracks[p.tracks[i].tmpl].is_audio()) continue;
+        Plan q;
+        std::vector<Slice> slices;
+        if (decode_plan(p, p.tracks[i], q, slices) != Err::Ok) return nullptr;
+        std::vector<u8> head;
+        const Err e = joined_header(q, head);
+        if (e == Err::Internal) return "error interno en el índice del sonido";
+        if (e != Err::Ok) return nullptr;
+        static const u32 rates[] = {8000, 11025, 22050, 44100, 48000, 96000, 3000}, channels[] = {1, 2, 6, 4};
+        NewTrack n;
+        n.track = i;
+        n.channels = channels[r.below(r.below(8) ? 3 : 4)];
+        const u32 rate = rates[r.below(r.below(8) ? 6 : 7)];
+        if (double(p.tracks[i].movie_dur) / p.mts > 20) return nullptr;
+        CountPcm sink;
+        SoundRender render;
+        if (render.init(p, p.tracks[i], slices, rate, n.channels, r.below(40) / 4.0f, sink) != Err::Ok) return nullptr;
+        std::vector<float> f(2048 * n.channels, 0.5f);
+        i64 at = i64(r.below(3000)) - 1000;
+        for (u32 k = r.below(60); k; k--) {
+            const u32 len = 1 + r.below(2048);
+            if (!render.push(rescale(at, 10000000, rate), f.data(), len)) return "el sonido se detuvo solo";
+            at += r.below(6) ? len : i64(r.below(9000)) - 3000;
+        }
+        if (!render.finish() || sink.n != render.frames()) return "el sonido no dura lo que el corte";
+        n.rate = render.rate();
+        n.frames = render.frames();
+        n.data = bytes.size();
+        for (u64 k = aac_frames(n.frames); k; k--) {
+            n.sizes.push_back(1 + r.below(300));
+            bytes.resize(bytes.size() + n.sizes.back(), u8(k));
+        }
+        std::vector<u8> tables;
+        extra.src = &side;
+        replace_sound(p, extra, n, bytes.size(), tables);
+        bytes.insert(bytes.end(), tables.begin(), tables.end());
+        side.set(bytes);
+        g_sounds++;
+    }
+    return nullptr;
+}
 
 static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, Rng& r) {
     MemSource sa, sb;
@@ -93,6 +144,11 @@ static const char* exercise(const std::vector<u8>& a, const std::vector<u8>& b, 
     Plan p;
     if (make_plan(mv, segs, {r.below(2) != 0, r.below(3) == 0}, p) != Err::Ok) return nullptr;
     g_planned++;
+    MemSource side;
+    std::vector<u8> bytes;
+    Movie extra;
+    if (r.below(3) == 0)
+        if (const char* bad = new_sound(p, side, bytes, extra, r)) return bad;
     if (p.data > (8u << 20)) return nullptr;
     MemSink sink;
     WriteResult w;
@@ -186,7 +242,7 @@ int main(int c, char** a) {
             return 1;
         }
     }
-    printf("FUZZ_OK %llu-%llu abiertos=%ld planificados=%ld escritos=%ld peor=%.0f ms\n", static_cast<unsigned long long>(from),
-           static_cast<unsigned long long>(to), g_opened, g_planned, g_written, slowest);
+    printf("FUZZ_OK %llu-%llu abiertos=%ld planificados=%ld escritos=%ld sonidos=%ld peor=%.0f ms\n", static_cast<unsigned long long>(from),
+           static_cast<unsigned long long>(to), g_opened, g_planned, g_written, g_sounds, slowest);
     return 0;
 }

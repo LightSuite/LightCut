@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <string>
 #include <vector>
-#include "../core/bytes.h"
+#include "../core/sound.h"
 
 struct IMFMediaEngineEx;
 struct ID3D11Device;
@@ -28,8 +28,12 @@ public:
     bool ended() const;
     void seek(double seconds);  // agrupa: si hay uno en curso, queda solo el último
     double time() const;
+    void mark(double seconds);  // avisar al llegar ahí; negativo = no avisar
+    void levels(float in, float out);  // lineales: la entrada pasa por el limitador; la salida, de 0 a 1
+    float limited() { return sound_ ? sound_->limited() : 1; }  // menor ganancia del limitador desde la última consulta
     void resized();
     bool take_seeked() { const bool r = seeked_; seeked_ = false; return r; }
+    bool take_marked() { const bool r = marked_; marked_ = false; return r; }
 
 private:
     static DWORD WINAPI start_thread(void* self);
@@ -48,8 +52,11 @@ private:
     HANDLE thread_ = nullptr;
     LONG generation_ = 0;
     PlayerState state_ = PlayerState::Closed;
-    bool mf_ok_ = false, seeking_ = false, seeked_ = false;
+    bool mf_ok_ = false, seeking_ = false, seeked_ = false, marked_ = false;
     double want_ = -1;
+    struct IUnknown* effect_ = nullptr;
+    Sound* sound_ = nullptr;  // vive dentro de effect_
+    float in_ = 1, out_ = 1;
 };
 
 }  // namespace lc

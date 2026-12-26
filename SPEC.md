@@ -12,7 +12,10 @@ src/core      sin llamadas a Windows; se compila también en Linux para el fuzzi
   mp4_plan            segmentos pedidos -> bloques, muestras, tiempos y ediciones; navegación por fotograma
   mp4_writer          escribe el índice y copia los datos; vuelve a leer la salida y la compara con el plan
   cli, json, format   modo automático y textos
-src/platform  archivo, exportación segura, configuración, vista previa (IMFMediaEngine)
+  sound               volumen de entrada, limitador y cambio de frecuencia de muestreo
+  new_sound           guardar con otro volumen: ubica el sonido decodificado en el corte y reemplaza su pista en el plan
+src/platform  archivo, exportación segura, configuración, vista previa (IMFMediaEngine),
+              sound_encoder (decodifica y codifica el sonido con los códecs de Windows)
 src/ui        ventana, lienzo (DirectWrite + formas propias), temas, UI Automation, textos ES/EN
 src/tests     unitarias, matriz de cortes, fuzzing, mediciones
 ```
@@ -31,6 +34,13 @@ La ventana y `--in/--out` usan exactamente el mismo camino.
 | Datos | Mismo orden relativo que en el origen | La copia es casi una lectura continua |
 | Excepciones | Sin ellas; `src/runtime.cpp` reemplaza las partes de libstdc++ que las arrastran | 337 → 116 KB en el primer motor |
 | Media Foundation | Se carga al abrir un video, en otro hilo | La ventana vacía no la paga y la línea de tiempo aparece antes |
+| Volumen | Entrada (±30 dB) → limitador con techo en 0 dB → salida. Al archivo solo llega la entrada, y solo si se pide | Aplicarlo obliga a recodificar el sonido. La salida es cómo escucha cada uno |
+| Guardar con otro volumen | El plan de siempre, con la pista de sonido cambiada por otra que está en un archivo auxiliar | El video, los demás datos, la escritura y la validación siguen el mismo camino que un corte normal |
+| Techo al guardar | -1 dB | El AAC puede sobrepasar lo que recibe: con +30 dB quedan 3 muestras de un millón apenas sobre 0 dB |
+| Sonido decodificado de más | Cada tramo se decodifica desde 0,1 s antes, y eso se descarta | Un códec necesita lo anterior para arrancar bien |
+| Sonido espacial de iPhone (APAC) al recodificar | No se conserva, y se avisa antes | Windows no lo lee, y copiarlo dejaría una pista con el volumen viejo. La estéreo trae el mismo sonido |
+| Modo de tiempo real del reproductor | Activado | El sonido se procesa con 0,2 s de anticipación en vez de 0,7: mover la entrada se oye enseguida. En 4K a 60 fps no pierde fotogramas |
+| Bucle | Al llegar al final de lo marcado: pausa, búsqueda y, cuando termina, reproducción | Buscando en marcha, a veces la búsqueda no termina nunca y la imagen queda negra |
 
 ## Reglas de corte
 
@@ -109,6 +119,7 @@ Consecuencias en LightCut:
 
 - Vista previa: Media Foundation no muestra los últimos 1 o 2 fotogramas de archivos con fotogramas B. El corte sí los incluye.
 - Vista previa: si el archivo retrasa una pista con un hueco inicial, Media Foundation la reproduce sin ese retraso. El corte sí lo conserva.
+- Bucle: el reproductor tarda en detenerse. Al final de cada vuelta puede faltar o sobrar un fotograma; en 4K a 60 fps, sobrar hasta tres. El corte es exacto.
 - Memoria con vista previa: la mayor parte es del decodificador de Windows y del controlador de video, fuera del control de la app.
 - Sensores: si una pista de datos termina antes que su parte, su último dato se mantiene hasta el siguiente. En pistas de datos con `ctts`, que no se conocen en cámaras, el empalme puede correrse unas décimas.
 - GoPro: la pista `fdsc`, que la cámara usa para reparar grabaciones dañadas, no se conserva porque sus muestras no tienen duración. Se avisa.
@@ -176,6 +187,10 @@ Grabaciones reales: las muestras públicas de GoPro HERO5, HERO6, HERO7, HERO8 y
 cortes, 69 de 69 comprobaciones de sensores y datos privados, y 6 uniones entre modelos compatibles; las otras 14 se rechazan por resolución o
 configuración distinta. Con ellas se vio que `fdsc` se perdía sin aviso, y que el atraso de sensores tras un empalme ocurría en las cinco.
 Ventana: 3 semillas, unas 30.000 acciones y 13 exportaciones sin fallas. Los videos no están en el repositorio.
+
+Guardar con otro volumen: 27 formatos de sonido (AAC de 16 a 96 kHz, mono, 5.1, MP3, Opus, AC-3, E-AC-3, µ-law, PCM y fragmentados) en 4 tipos de
+corte. El video sale idéntico, el sonido con menos de 1 ms de desfase y el volumen pedido. Windows no lee el ALAC, el FLAC ni los 4 canales de esos
+archivos: se explica y no se guarda nada. Costo: 10 minutos en 7,5 s con 22 MB; 40 minutos en 33 s con 29 MB; un poco más de un núcleo.
 
 Sin probar: grabaciones reales de iPhone y Android, HEVC real de cualquier cámara, capítulos reales de GoPro y la vista previa de HEVC: el equipo de pruebas no tiene la extensión de Windows, y la app lo explica y deja cortar.
 

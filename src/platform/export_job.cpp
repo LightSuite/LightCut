@@ -1,4 +1,5 @@
 #include "export_job.h"
+#include "sound_encoder.h"
 
 namespace lc {
 
@@ -87,9 +88,7 @@ ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_
     FileSink sink;
     std::wstring tmp;
     for (DWORD k = 0; k < 16; k++) {
-        wchar_t name[48];
-        wsprintfW(name, L"~lightcut-%08x.tmp", GetTickCount() ^ GetCurrentProcessId() << 12 ^ k * 0x9E3779B9u);
-        tmp = folder_of(dest) + name;
+        tmp = temp_name(folder_of(dest), k);
         r.err = sink.create(tmp.c_str(), w.total);
         r.win32 = sink.error();
         if (r.err != Err::CreateFail || r.win32 != ERROR_FILE_EXISTS) break;
@@ -116,6 +115,18 @@ ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_
     }
     if (r.err != Err::Ok) insist([&] { return DeleteFileW(tmp.c_str()) != 0; });
     return r;
+}
+
+ExportResult export_movie(Plan p, const FileSource* const* sources, size_t n, const std::wstring& dest, Progress* progress, float gain) {
+    if (gain == 1) return export_movie(p, sources, n, dest, progress);
+    ExportResult r;
+    if ((r.err = check_destination(p, sources, n, dest, p.estimate)) != Err::Ok) return r;
+    NewSound sound;
+    if (progress) progress->sound = true;
+    r.err = sound.apply(p, sources, folder_of(dest), gain, progress);
+    if (progress) progress->sound = false;
+    r.win32 = sound.error();
+    return r.err == Err::Ok ? export_movie(p, sources, n, dest, progress) : r;
 }
 
 }  // namespace lc

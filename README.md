@@ -4,7 +4,7 @@
 <h1 align="center">LightCut</h1>
 <p align="center">
   <strong>Cut and join MP4, MOV and M4V videos without re-encoding, including fragmented MP4 such as OBS recordings.</strong><br>
-  The quality stays untouched and it takes as long as copying the file. One portable 250 KB exe.
+  The quality stays untouched and it takes as long as copying the file. One portable 300 KB exe.
 </p>
 <p align="center">
   <a href="https://github.com/LightSuite/LightCut/releases/latest"><img src="https://img.shields.io/github/v/release/LightSuite/LightCut?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
@@ -61,7 +61,7 @@ gh attestation verify LightCut.exe --repo LightSuite/LightCut
 ## Usage
 
 1. Drop a video on the window.
-2. Go to where it should start and press **Start here**, then to where it should end and press **End here**. You can also drag the handles, or drag the bar between them to move the marked part without changing its length. With **Loop** enabled, the video starts over automatically when it ends.
+2. Go to where it should start and press **Start here**, then to where it should end and press **End here**. You can also drag the handles, or drag the bar between them to move the marked part without changing its length. With **Loop** enabled, playback repeats only the marked part. **Input** raises or lowers the sound of the video, with a limiter that keeps it from clipping, and **Output** is your listening volume. Neither changes the file unless you check **Apply Input when saving**: then the cut is saved at that volume. Only the sound is re-encoded (AAC); the video is copied untouched.
 3. Press **Cut**. The result is saved next to the original.
 
 ### Why a cut can start a little earlier
@@ -77,9 +77,16 @@ Without re-encoding, a video can only start at a *keyframe* (the low ticks on th
 | Space | Play or pause |
 | I, O | Start or end at the frame you see |
 | ← → | One frame (with Shift, one keyframe) |
-| Tab | Move between controls; the arrows move the focused handle or bar |
-| Ctrl + wheel | Zoom the timeline |
-| Ctrl + Z, Ctrl + O, Ctrl + S | Undo, open, cut and save as |
+| ↑ ↓ | Volume |
+| M | Mute |
+| Tab | Move between controls; the arrows move the focused control |
+| Ctrl + L | Loop the marked part |
+| Ctrl + A | Mark the whole video |
+| Z, X | Zoom to the marked part, show everything |
+| + −, Ctrl + wheel | Zoom the timeline in or out |
+| Ctrl + Z, Ctrl + O | Undo, open |
+| F1 | Show the shortcuts in the app (or the **Shortcuts** button) |
+| Ctrl + Shift + R, Ctrl + S | Cut, cut and save as |
 
 ### Command line
 
@@ -92,6 +99,7 @@ LightCut.exe video.mp4 --in 17.3 --out 41.7 --o result.mp4
 | `--in`, `--out` | Start and end in seconds. Repeat them to keep several parts |
 | `--o` | Output file. An existing file is never replaced |
 | `--exact` | Exact start |
+| `--gain 6` | Save the sound at another volume, from -30 to 30 dB. Re-encodes only the sound |
 | `--strip-metadata` | Remove location and personal data |
 | `--json info.json` | Write a report |
 | `--dry-run` | Only report what would happen |
@@ -108,6 +116,7 @@ Median of 7 runs on a Ryzen 9 9900X with an NVMe SSD. Method and full results in
 | Open a 2-hour video and show its timeline | 123 ms |
 | Export 5.2 GB | 1.5 to 2.7 GB/s, as fast as Windows copies the file |
 | Memory while exporting | 18 MB, whatever the size of the video |
+| Save with another volume | About 70 times faster than real time, under 50 MB of memory |
 
 The preview uses the video decoder built into Windows, which needs about 100 to 270 MB depending on the video.
 
@@ -121,9 +130,10 @@ Every change is checked by comparing each output frame with the original, measur
 | Containers | MP4, MOV and M4V, including fragmented MP4 (such as OBS recordings) |
 | Video and audio | Any codec can be cut. The preview needs a codec that Windows can play |
 | HEVC | Cuts without extra software. To see the preview, Windows needs its HEVC extension from the Microsoft Store |
-| Not supported | MKV, AVI, protected (DRM) MP4, effects and re-encoding |
+| Not supported | MKV, AVI, protected (DRM) MP4, effects and re-encoding the video |
+| Saving with another volume | Mono, stereo or 5.1 sound that Windows can decode |
 
-Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC. Real iPhone and Android recordings have not been tested yet: if one fails, please [open an issue](https://github.com/LightSuite/LightCut/issues/new/choose).
+Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with generated files that imitate iPhone, Android and GoPro HEVC.
 
 ## Screenshots
 
@@ -135,6 +145,9 @@ Tested with real GoPro recordings (HERO5 to HERO8 and MAX, H.264) and with gener
 </p>
 <p align="center">
   <img src="docs/screenshots/join.png" alt="Joining two videos" width="820">
+</p>
+<p align="center">
+  <img src="docs/screenshots/shortcuts.png" alt="The page with all the keyboard shortcuts" width="820">
 </p>
 
 ## Building

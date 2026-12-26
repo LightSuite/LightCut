@@ -6,7 +6,7 @@
 
 namespace lc {
 
-enum class Kind : u8 { Text, Button, Primary, Icon, Check, Option, Drop, Handle };
+enum class Kind : u8 { Text, Button, Primary, Icon, Check, Option, Drop, Handle, Slider };
 
 struct Widget {
     int id = 0;
@@ -14,7 +14,7 @@ struct Widget {
     Rect r;
     std::wstring label;          // texto visible
     std::wstring name;           // nombre accesible; vacío = label
-    std::wstring value;          // Handle: posición como texto
+    std::wstring value;          // Handle y Slider: posición como texto
     double num = 0, lo = 0, hi = 0, small_step = 0, large_step = 0;
     const wchar_t* icon = nullptr;
     bool enabled = true, checked = false;

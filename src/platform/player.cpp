@@ -1,6 +1,7 @@
 #include <initguid.h>
 #include "player.h"
-#include "file.h"
+#include "media.h"
+#include "sound_effect.h"
 #include <d3d10.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -12,10 +13,6 @@ namespace lc {
 namespace {
 
 // Media Foundation y Direct3D se cargan solo al abrir un video: la ventana vacía no los paga.
-template <class F> bool bind(HMODULE m, const char* name, F& f) {
-    f = m ? reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(m, name))) : nullptr;
-    return f != nullptr;
-}
 struct Api {
     HRESULT(WINAPI* startup)(ULONG, DWORD);
     HRESULT(WINAPI* shutdown)();
@@ -27,8 +24,6 @@ struct Api {
 } g_api;
 
 constexpr WPARAM kStarted = 0xFFFF;  // propio; los de MF_MEDIA_ENGINE_EVENT no llegan ahí
-
-HMODULE system_dll(const wchar_t* n) { return LoadLibraryExW(n, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
 
 // Vive más que el Player: Media Foundation puede avisar durante el cierre.
 struct Notify final : IMFMediaEngineNotify {
@@ -53,66 +48,6 @@ struct Notify final : IMFMediaEngineNotify {
     }
     virtual ~Notify() = default;
 };
-
-// Un índice en memoria seguido del archivo. Media Foundation lee desde sus propios hilos.
-struct Joined final : IStream {
-    LONG refs = 1;
-    SRWLOCK lock = SRWLOCK_INIT;
-    FileSource file;
-    std::vector<u8> head;
-    u64 pos = 0;
-    u64 size() const { return head.size() + file.size; }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
-        if (id == IID_IUnknown || id == IID_ISequentialStream || id == IID_IStream) { *out = this; AddRef(); return S_OK; }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ULONG(InterlockedIncrement(&refs)); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const LONG n = InterlockedDecrement(&refs);
-        if (!n) delete this;
-        return ULONG(n);
-    }
-    HRESULT STDMETHODCALLTYPE Read(void* out, ULONG n, ULONG* got) override {
-        AcquireSRWLockExclusive(&lock);
-        const ULONG want = ULONG(min_of<u64>(n, pos < size() ? size() - pos : 0));
-        const ULONG a = ULONG(min_of<u64>(want, pos < head.size() ? head.size() - pos : 0));
-        if (a) memcpy(out, head.data() + pos, a);
-        const bool ok = want == a || file.read(pos + a - head.size(), static_cast<u8*>(out) + a, want - a);
-        if (ok) pos += want;
-        ReleaseSRWLockExclusive(&lock);
-        if (got) *got = ok ? want : 0;
-        return !ok ? STG_E_READFAULT : want == n ? S_OK : S_FALSE;
-    }
-    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER to, DWORD from, ULARGE_INTEGER* at) override {
-        AcquireSRWLockExclusive(&lock);
-        const i64 v = to.QuadPart + (from == STREAM_SEEK_CUR ? i64(pos) : from == STREAM_SEEK_END ? i64(size()) : 0);
-        if (v >= 0) pos = u64(v);
-        if (at) at->QuadPart = pos;
-        ReleaseSRWLockExclusive(&lock);
-        return v < 0 ? STG_E_INVALIDFUNCTION : S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Stat(STATSTG* st, DWORD) override {
-        *st = {};
-        st->type = STGTY_STREAM;
-        st->cbSize.QuadPart = size();
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
-    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
-    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
-    virtual ~Joined() = default;
-};
-
-template <class T> void drop(T*& p) {
-    if (p) p->Release();
-    p = nullptr;
-}
 
 }  // namespace
 
@@ -193,14 +128,20 @@ bool Player::create() {
     if (ok) {
         engine_->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
         engine_->SetAutoPlay(FALSE);
+        engine_->SetRealTimeMode(TRUE);  // el sonido se prepara 0,2 s antes en vez de 0,7: la entrada responde enseguida
+        effect_ = make_sound_effect(sound_);
+        sound_->gain(in_);
+        engine_->InsertAudioEffect(effect_, TRUE);  // si no se puede, suena igual, sin entrada ni limitador
+        engine_->SetVolume(double(out_));
         // Por flujo y no por URL: así sirven nombres con #, % o acentos.
         const BSTR url = SysAllocString(path_.c_str());
         if (head_.empty()) {
             ok = SUCCEEDED(g_api.file(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, path_.c_str(), &bytes));
         } else {
-            Joined* s = new Joined;
-            s->head.swap(head_);
-            ok = s->file.open(path_.c_str()) == Err::Ok && SUCCEEDED(g_api.stream(s, &bytes));
+            std::unique_ptr<FileSource[]> file(new FileSource[1]);
+            ok = file[0].open(path_.c_str()) == Err::Ok;
+            IStream* s = joined_stream(static_cast<std::vector<u8>&&>(head_), static_cast<std::unique_ptr<FileSource[]>&&>(file), 1);
+            ok = ok && SUCCEEDED(g_api.stream(s, &bytes));
             s->Release();
         }
         ok = ok && url && SUCCEEDED(engine_->SetSourceFromByteStream(bytes, url));
@@ -219,8 +160,10 @@ void Player::close() {
     generation_++;
     if (engine_) engine_->Shutdown();
     drop(engine_);
+    drop(effect_);
+    sound_ = nullptr;
     state_ = PlayerState::Closed;
-    seeking_ = seeked_ = false;
+    seeking_ = seeked_ = marked_ = false;
     want_ = -1;
 }
 
@@ -261,6 +204,7 @@ void Player::on_event(WPARAM event, LPARAM generation) {
         seeked_ = true;
         apply_seek();
         break;
+    case MF_MEDIA_ENGINE_EVENT_TIMELINE_MARKER: marked_ = true; break;
     }
 }
 
@@ -269,6 +213,20 @@ void Player::pause() { if (state_ == PlayerState::Ready && !engine_->IsPaused())
 bool Player::playing() const { return state_ == PlayerState::Ready && !engine_->IsPaused() && !engine_->IsEnded(); }
 bool Player::ended() const { return state_ == PlayerState::Ready && engine_->IsEnded(); }
 double Player::time() const { return state_ == PlayerState::Ready ? engine_->GetCurrentTime() : -1; }
+
+void Player::levels(float in, float out) {
+    in_ = in;
+    out_ = out;
+    if (sound_) sound_->gain(in);
+    if (engine_) engine_->SetVolume(double(out));
+}
+
+void Player::mark(double seconds) {
+    marked_ = false;
+    if (state_ != PlayerState::Ready) return;
+    if (seconds < 0) engine_->CancelTimelineMarkerTimer();
+    else engine_->SetTimelineMarkerTimer(seconds);
+}
 
 void Player::seek(double seconds) {
     want_ = seconds;

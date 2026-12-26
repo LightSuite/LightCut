@@ -30,6 +30,7 @@ struct Job final : Progress {
     Plan plan;
     std::vector<const FileSource*> sources;
     std::wstring dest;
+    float gain = 1;  // distinto de 1: recodifica el sonido
     ExportResult result;
     volatile LONG cancel = 0, permille = 0;
     bool step(u64 done, u64 total) override;
@@ -42,8 +43,8 @@ public:
     HWND handle() const { return h_; }
 
 private:
-    enum class Screen : u8 { Empty, Edit, Join };
-    enum class Drag : u8 { None, In, Out, Move, Head, Scroll };
+    enum class Screen : u8 { Empty, Edit, Join, Keys };
+    enum class Drag : u8 { None, In, Out, Move, Head, Scroll, Slider };
     struct Note { std::wstring text; bool bad; };
 
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -63,6 +64,7 @@ private:
     void open_dialog(bool add);
     std::wstring save_dialog();
     void show_empty(const std::wstring& error);
+    void toggle_keys();          // abre la página de atajos o vuelve a la pantalla anterior
     void check_join();
 
     // Edición
@@ -76,9 +78,17 @@ private:
     void go(i64 t, bool show = true);      // mover el cabezal y la vista previa
     void step_focus(int dir, bool key);
     void toggle_play();
+    void arm_loop();                       // pedir aviso al final de lo marcado
+    void loop_back();                      // volver al inicio de lo marcado y seguir
+    void set_level(int id, double v);      // entrada (dB) o salida (%)
+    void apply_levels();
+    bool audible() const;
+    bool resound() const { return screen_ == Screen::Edit && cfg_.apply && gain_ && audible(); }  // se guardará con otro volumen
+    std::wstring gain_text() const;
     void replan();
     void drag_to(float x);
     void zoom(float x, double factor);
+    void view(i64 a, i64 b);               // mostrar ese tramo en la línea de tiempo
     void pan(double ticks);
     void follow(i64 t);
 
@@ -92,12 +102,16 @@ private:
     void layout();
     void layout_edit(float w, float h);
     void layout_join(float w, float h);
+    void layout_keys(float w, float h);
+    float add_keys_button(float right, bool enabled);
     void place_video();
     void paint();
     void paint_edit(float w, float h);
     void paint_join(float w, float h);
+    void paint_keys();
     void paint_timeline();
     void paint_notes(const Rect& r);
+    std::wstring progress_text() const;
     void paint_widget(const Widget& w);
     void command(int id);
     bool key(WPARAM k);
@@ -120,7 +134,8 @@ private:
     Palette pal_ = {};
     Config cfg_;
     Player player_;
-    Screen screen_ = Screen::Empty;
+    Screen screen_ = Screen::Empty, back_ = Screen::Empty;  // back_: a cuál volver desde los atajos
+    int back_focus_ = 0;
     std::vector<Widget> wid_;
     int focus_ = 0, hover_ = 0, down_ = 0, pressed_ = 0;
     bool focus_ring_ = false;
@@ -133,9 +148,12 @@ private:
     i64 length_ = 0;             // duración pedida: al moverse, los fotogramas irregulares no la van cambiando
     std::vector<Marks> undo_;
     i64 pos_ = 0;
-    bool loop_pending_ = false;  // esperando que termine la búsqueda para reproducir
+    bool loop_pending_ = false;  // esperando que termine la búsqueda para repetir
     bool resume_drag_ = false;   // al soltar la manija o el cabezal, seguir reproduciendo
     bool cut_preview_ = false;   // probando lo marcado: frenar al llegar al fin
+    int gain_ = 0;               // dB de entrada; cada video empieza en 0
+    bool muted_ = false;
+    ULONGLONG limited_ = 0;      // hasta cuándo se muestra que el limitador actúa
     double v0_ = 0, v1_ = 1;
     Plan plan_;
     Err plan_err_ = Err::Ok;
