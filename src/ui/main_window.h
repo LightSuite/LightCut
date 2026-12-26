@@ -149,6 +149,8 @@ private:
     std::vector<Marks> undo_;
     i64 pos_ = 0;
     bool loop_pending_ = false;  // esperando que termine la búsqueda para repetir
+    bool resume_drag_ = false;   // al soltar la manija o el cabezal, seguir reproduciendo
+    bool cut_preview_ = false;   // probando lo marcado: frenar al llegar al fin
     int gain_ = 0;               // dB de entrada; cada video empieza en 0
     bool muted_ = false;
     ULONGLONG limited_ = 0;      // hasta cuándo se muestra que el limitador actúa
