@@ -1102,22 +1102,22 @@ void MainWindow::layout_edit(float w, float h) {
     Widget& bi = add(kMarkIn, Kind::Button, {kMargin, y, wi, 32}, mi, L"[");
     bi.name = tr(L"Empezar aquí (I): lo marcado empezará en el fotograma que ves", L"Start here (I): the marked part will start at the frame you see");
     bi.enabled = !busy;
-    Widget& pv = add(kPrev, Kind::Icon, {cx - 66, y, 40, 32}, L"", kIcoPrev);
+    Widget& pv = add(kPrev, Kind::Icon, {cx - 115, y, 40, 32}, L"", kIcoPrev);
     pv.name = tr(L"Fotograma anterior", L"Previous frame");
     pv.enabled = !busy;
-    Widget& pl = add(kPlay, Kind::Icon, {cx - 22, y, 44, 32}, L"", player_.playing() || loop_pending_ ? kIcoPause : kIcoPlay);
+    Widget& pl = add(kPlay, Kind::Icon, {cx - 71, y, 44, 32}, L"", player_.playing() || loop_pending_ ? kIcoPause : kIcoPlay);
     pl.name = player_.playing() || loop_pending_ ? tr(L"Pausar", L"Pause") : tr(L"Reproducir", L"Play");
     pl.enabled = can_play;
-    Widget& nx = add(kNext, Kind::Icon, {cx + 26, y, 40, 32}, L"", kIcoNext);
+    Widget& nx = add(kNext, Kind::Icon, {cx - 23, y, 40, 32}, L"", kIcoNext);
     nx.name = tr(L"Fotograma siguiente", L"Next frame");
     nx.enabled = !busy;
     const wchar_t* pc = tr(L"Probar corte", L"Preview cut");
-    Widget& pv2 = add(kPlayCut, Kind::Button, {cx - 66 - 12 - width(pc, 44), y, width(pc, 44), 32}, pc, kIcoPlay);
+    Widget& pv2 = add(kPlayCut, Kind::Button, {cx + 25, y, width(pc, 44), 32}, pc, kIcoPlay);
     pv2.name = tr(L"Probar corte: reproduce desde el inicio hasta el fin de lo marcado", L"Preview cut: play from the start to the end of the marked part");
     pv2.enabled = can_play;
     const wchar_t* lpTxt = tr(L"Bucle", L"Loop");
-    const float lw = width(lpTxt, 30);
-    Widget& lp = add(kLoop, Kind::Check, {right - wf - 16 - lw, y + 2, lw, 28}, lpTxt);
+    const float lw = width(lpTxt, 24);
+    Widget& lp = add(kLoop, Kind::Check, {pv2.r.r() + 8, y + 2, lw, 28}, lpTxt);
     lp.checked = cfg_.loop != 0;
     lp.enabled = !busy;
     lp.name = tr(L"Reproducir en bucle (Ctrl+L): repite solo lo marcado", L"Loop playback (Ctrl+L): repeat only the marked part");
@@ -1723,8 +1723,7 @@ void MainWindow::paint_edit(float w, float) {
     else if (ps != PlayerState::Ready) cv_.text(tr(L"Cargando la vista previa…", L"Loading preview…"), preview_, Font::Body, 0xBBBBBB, Align::Center);
 
     const float ty = preview_.b() + 8, cx = w / 2;
-    cv_.text(clock(sec(pos_)), {cx - 200, ty, 124, 32}, Font::Strong, pal_.text, Align::Right);
-    cv_.text(clock(sec(mov().end_ticks())), {cx + 76, ty, 124, 32}, Font::Body, pal_.muted);
+    cv_.text(clock(sec(pos_)), {cx - 249, ty, 124, 32}, Font::Strong, pal_.text, Align::Right);  // el fin se lee en el campo Fin
     paint_timeline();
 
     for (int i = 0; i < 4; i++) {
