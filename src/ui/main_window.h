@@ -133,7 +133,9 @@ private:
     i64 length_ = 0;             // duración pedida: al moverse, los fotogramas irregulares no la van cambiando
     std::vector<Marks> undo_;
     i64 pos_ = 0;
-    bool loop_pending_ = false;  // esperando que termine la búsqueda para repetir
+    bool loop_pending_ = false;  // esperando que termine la búsqueda para reproducir
+    bool resume_drag_ = false;   // al soltar la manija o el cabezal, seguir reproduciendo
+    bool cut_preview_ = false;   // probando lo marcado: frenar al llegar al fin
     double v0_ = 0, v1_ = 1;
     Plan plan_;
     Err plan_err_ = Err::Ok;

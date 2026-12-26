@@ -14,7 +14,7 @@ namespace {
 
 enum Id : int {
     kOpen = 1, kUndo, kMore, kPrev, kPlay, kNext, kMarkIn, kMarkOut, kIn, kOut, kMove, kKeep, kRemove, kExact, kStrip, kCut,
-    kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin, kLoop,
+    kCancel, kFolder, kCopy, kCodec, kDrop, kAdd, kBack, kJoin, kLoop, kPlayCut,
     kTxtFile = 40, kTxtInfo, kTxtIn, kTxtOut, kTxtLen, kTxtSize, kTxtNote, kTxtPreview, kTxtTitle, kTxtMore,
     kRows = 100,  // fila i: +0 texto, +1 subir, +2 bajar, +3 quitar
     kMenuSaveAs = 2000, kMenuJoin, kMenuKeys, kMenuAbout, kMenuLang = 2010, kMenuTheme = 2020,
@@ -185,6 +185,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         SetFocus(h_);
         loop_pending_ = false;
+        cut_preview_ = false;
         focus_ring_ = false;
         const int id = hit(x, y);
         const Widget* t = find(id);
@@ -199,6 +200,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             drag_off_ = id == kMove ? x : x - x_of(double(id == kIn ? marks_.in : marks_.out));
             drag_grab_ = t_of(x) - double(marks_.in);
             focus_ = id;
+            resume_drag_ = player_.playing();
             player_.pause();
         } else if (t && t->focusable()) {
             down_ = id;
@@ -208,6 +210,7 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             drag_off_ = x;
         } else if (screen_ == Screen::Edit && !job_ && tl_hit_.has(x, y)) {
             drag_ = Drag::Head;
+            resume_drag_ = player_.playing();
             player_.pause();
             drag_to(x);
         } else if (screen_ == Screen::Edit && preview_.has(x, y)) {
@@ -238,6 +241,13 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     }
     case WM_CAPTURECHANGED:
         if ((drag_ == Drag::In || drag_ == Drag::Out || drag_ == Drag::Move) && !(drag_start_ == marks_)) undo_.push_back(drag_start_);
+        if (resume_drag_) {  // venía reproduciendo: seguir desde donde quedó el cabezal
+            resume_drag_ = false;
+            if (screen_ == Screen::Edit && !job_ && player_.state() == PlayerState::Ready) {
+                go(pos_);
+                loop_pending_ = true;
+            }
+        }
         drag_ = Drag::None;
         down_ = 0;
         refresh();
@@ -287,12 +297,24 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
             if (player_.playing()) {
                 pos_ = min_of(i64(t * mov().v().timescale), mov().end_ticks());
                 if (seen) follow(pos_);
-                invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 76});
+                if (cfg_.loop && !job_ && pos_ >= marks_.out) {  // el bucle repite lo marcado, no el archivo entero
+                    go(marks_.in);
+                    loop_pending_ = true;
+                } else if (cut_preview_ && !job_ && pos_ >= marks_.out) {  // la prueba del corte termina en el fin
+                    cut_preview_ = false;
+                    player_.pause();
+                    KillTimer(h_, kTimer);
+                    go(FrameNav::frame_at(mov(), marks_.out - 1));
+                    refresh();
+                } else {
+                    invalidate({0, preview_.b(), 10000, 8 + 32 + 6 + 76});
+                }
             } else if (cfg_.loop && player_.ended() && !job_) {
-                go(restart_ticks());
+                go(marks_.in);
                 loop_pending_ = true;
                 refresh();
             } else {
+                cut_preview_ = false;
                 KillTimer(h_, kTimer);
                 refresh();
             }
@@ -304,8 +326,9 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
         const bool seeked = player_.take_seeked();
         if (seeked && loop_pending_) {
             loop_pending_ = false;
-            if (cfg_.loop && screen_ == Screen::Edit && !job_ && player_.state() == PlayerState::Ready) {
+            if (screen_ == Screen::Edit && !job_ && player_.state() == PlayerState::Ready) {
                 player_.play();
+                SetTimer(h_, kTimer, 33, nullptr);
                 refresh();
             } else {
                 KillTimer(h_, kTimer);
@@ -638,6 +661,7 @@ void MainWindow::zoom(float x, double f) {
 void MainWindow::toggle_play() {
     if (player_.state() != PlayerState::Ready || job_) return;
     loop_pending_ = false;
+    cut_preview_ = false;
     if (player_.playing()) {
         player_.pause();
         const double t = player_.time() + FrameNav::mf_shift(mov(), pos_);
@@ -645,6 +669,7 @@ void MainWindow::toggle_play() {
         KillTimer(h_, kTimer);
     } else {
         if (pos_ >= FrameNav::frame_at(mov(), mov().end_ticks() - 1)) go(restart_ticks());
+        else if (cfg_.loop && pos_ >= marks_.out) go(marks_.in);  // reproducir adentro de lo marcado
         player_.play();
         SetTimer(h_, kTimer, 33, nullptr);
     }
@@ -665,8 +690,7 @@ void MainWindow::drag_to(float x) {
         const Marks k = moved(i64(t_of(x) - drag_grab_));
         if (k == marks_) return;
         follow(k.in + i64(drag_grab_));  // la vista sigue al puntero: el inicio puede quedar fuera
-        set_marks(k, false, length_);
-        go(k.in, false);
+        set_marks(k, false, length_);  // el cabezal queda donde estaba: es el índice de la persona
         return;
     }
     const i64 a = m.begin_ticks(), b = m.end_ticks();
@@ -675,10 +699,10 @@ void MainWindow::drag_to(float x) {
     Marks k = marks_;
     if (drag_ == Drag::In) {
         k.in = FrameNav::frame_at(m, min_of(t, k.out - 1));
-        if (!(k == marks_)) { set_marks(k, false); go(k.in); }
+        if (!(k == marks_)) set_marks(k, false);  // sin go(): el cabezal no salta a la manija
     } else {
         k.out = max_of(edge(m, t), FrameNav::frame_end(m, k.in));
-        if (!(k == marks_)) { set_marks(k, false); go(FrameNav::frame_at(m, k.out - 1)); }
+        if (!(k == marks_)) set_marks(k, false);
     }
 }
 
@@ -686,6 +710,7 @@ void MainWindow::drag_to(float x) {
 void MainWindow::step_focus(int dir, bool key) {
     if (screen_ != Screen::Edit || job_) return;
     loop_pending_ = false;
+    cut_preview_ = false;
     player_.pause();
     const Movie& m = mov();
     if (focus_ == kIn && focus_ring_) {
@@ -835,7 +860,7 @@ int MainWindow::hit(float x, float y) const {
         if (w.kind == Kind::Text) continue;
         Rect r = w.r;
         if (w.id == kMove) r.h += 4;  // hacia arriba taparía el triángulo del cabezal
-        else if (w.kind == Kind::Handle) r = {r.x - 4, r.y - 4, r.w + 8, r.h + 8};
+        else if (w.kind == Kind::Handle) r = {r.x - 6, r.y - 4, r.w + 12, r.h + 8};
         if (r.has(x, y)) return w.id;
     }
     return 0;
@@ -922,7 +947,7 @@ void MainWindow::layout_edit(float w, float h) {
     Widget& lp = add(kLoop, Kind::Check, {right - wf - 16 - lw, y + 2, lw, 28}, lpTxt);
     lp.checked = cfg_.loop != 0;
     lp.enabled = !busy;
-    lp.name = tr(L"Reproducir en bucle: al terminar, vuelve a empezar", L"Loop playback: start over when it ends");
+    lp.name = tr(L"Reproducir en bucle lo marcado: al llegar al fin, vuelve al inicio", L"Loop the marked part: when it reaches the end, go back to the start");
     Widget& bf = add(kMarkOut, Kind::Button, {right - wf, y, wf, 32}, mf, L"]");
     bf.name = tr(L"Terminar aquí (O): lo marcado terminará en el fotograma que ves", L"End here (O): the marked part will end at the frame you see");
     bf.enabled = !busy;
@@ -937,7 +962,7 @@ void MainWindow::layout_edit(float w, float h) {
         const i64 t = k ? marks_.out : marks_.in;
         const float x = x_of(double(t));
         if (x < tl_.x - 1 || x > tl_.r() + 1) continue;  // fuera de la vista ampliada
-        Widget& a = add(k ? kOut : kIn, Kind::Handle, {k ? x : x - 14, tl_.y - 3, 14, tl_.h + 6}, k ? L"]" : L"[");
+        Widget& a = add(k ? kOut : kIn, Kind::Handle, {k ? x : x - 6, tl_.y - 3, 6, tl_.h + 6}, k ? L"]" : L"[");
         a.name = k ? tr(L"Fin", L"End") : tr(L"Inicio", L"Start");
         a.value = clock(sec(t));
         a.num = sec(t);
@@ -951,7 +976,7 @@ void MainWindow::layout_edit(float w, float h) {
     float bx = max_of(tl_.x, x_of(double(marks_.in))), be = min_of(tl_.r(), x_of(double(marks_.out)));
     if (!whole() && be >= bx) {
         if (be - bx < 28) { bx = (bx + be) / 2 - 14; be = bx + 28; }
-        Widget& a = add(kMove, Kind::Handle, {bx, tl_.y - 3, be - bx, 12}, L"");
+        Widget& a = add(kMove, Kind::Handle, {bx, tl_.y - 3, be - bx, 6}, L"");
         a.name = tr(L"Mover lo marcado", L"Move the marked part");
         a.value = clock(sec(marks_.in)) + tr(L" a ", L" to ") + clock(sec(marks_.out));
         a.num = sec(marks_.in);
@@ -969,6 +994,10 @@ void MainWindow::layout_edit(float w, float h) {
                                   plan_err_ == Err::Ok ? L"≈ " + format_size(plan_.estimate, decimal_point()) : L"-"};
     const wchar_t* names[4] = {tr(L"Inicio", L"Start"), tr(L"Fin", L"End"), tr(L"Duración", L"Duration"), tr(L"Tamaño", L"Size")};
     for (int i = 0; i < 4; i++) add(kTxtIn + i, Kind::Text, {kMargin + float(i) * 116, y, 108, 44}, vals[i]).name = std::wstring(names[i]) + L": " + vals[i];
+    const wchar_t* pc = tr(L"Probar corte", L"Preview cut");
+    Widget& pv2 = add(kPlayCut, Kind::Button, {right - 170 - 12 - width(pc, 44), y, width(pc, 44), 44}, pc, kIcoPlay);
+    pv2.name = tr(L"Probar corte: reproduce desde el inicio hasta el fin de lo marcado", L"Preview cut: play from the start to the end of the marked part");
+    pv2.enabled = can_play;
     if (busy) add(kCancel, Kind::Button, {right - 110, y + 4, 110, 36}, tr(L"Cancelar", L"Cancel"));
     else add(kCut, Kind::Primary, {right - 170, y, 170, 44}, tr(L"Cortar", L"Cut"), kIcoCut).enabled = plan_err_ == Err::Ok;
 
@@ -1240,6 +1269,15 @@ void MainWindow::command(int id) {
     const Movie& m = mov();
     switch (id) {
     case kPlay: toggle_play(); return;
+    case kPlayCut: {  // probar el corte tal como saldría: desde el inicio hasta el fin
+        if (player_.state() != PlayerState::Ready || job_) return;
+        cut_preview_ = true;
+        go(marks_.in);
+        loop_pending_ = true;  // al terminar la búsqueda, kMsgPlayer reproduce
+        SetTimer(h_, kTimer, 33, nullptr);
+        refresh();
+        return;
+    }
     case kPrev: player_.pause(); go(FrameNav::step(m, pos_, -1)); return;
     case kNext: player_.pause(); go(FrameNav::step(m, pos_, 1)); return;
     case kMarkIn: {
@@ -1389,8 +1427,8 @@ void MainWindow::paint_widget(const Widget& w) {
         cv_.fill(w.r, w.enabled ? pal_.accent : pal_.off, 4);
         if (hot) cv_.fill(w.r, 0xFFFFFF, 4, 0.18f);
         if (pal_.contrast) cv_.stroke(w.r, pal_.back, 4, 2);
-        cv_.text(w.label, w.r, Font::Small, pal_.on_accent, Align::Center);
-        if (w.id == kMove) for (int i = -1; i < 2; i++) cv_.fill({w.r.x + w.r.w / 2 + float(i) * 4 - 0.5f, w.r.y + 3, 1, w.r.h - 6}, pal_.on_accent);
+        if (w.id != kIn && w.id != kOut) cv_.text(w.label, w.r, Font::Small, pal_.on_accent, Align::Center);  // a 6 px el signo no entra
+        if (w.id == kMove) for (int i = -1; i < 2; i++) cv_.fill({w.r.x + w.r.w / 2 + float(i) * 4 - 0.5f, w.r.y + 2, 1, w.r.h - 4}, pal_.on_accent);
         break;
     case Kind::Text: break;
     }
@@ -1556,10 +1594,9 @@ void MainWindow::paint_timeline() {
     const i64 to = aim ? mark_at(aim->id) : 0;
     if (aim && double(to) >= v0_ && double(to) <= v1_) {
         const float x = x_of(double(to));
-        const Rect r = {start ? x - 14 : x, tl_.y - 3, 14, tl_.h + 6};
+        const Rect r = {start ? x - 6 : x, tl_.y - 3, 6, tl_.h + 6};
         cv_.fill(r, pal_.surface, 4);
         cv_.stroke(r, pal_.accent, 4, 2);
-        cv_.text(start ? L"[" : L"]", r, Font::Small, pal_.text, Align::Center);
     }
 
     const float below = tl_.b() + 5;
