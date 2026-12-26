@@ -1,8 +1,10 @@
 // Pruebas rápidas sin herramientas externas. Se ejecutan desde la raíz del proyecto.
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include "../core/cli.h"
 #include "../core/json.h"
+#include "../core/new_sound.h"
 #include "../platform/export_job.h"
 #include "../ui/strings.h"
 
@@ -39,6 +41,8 @@ static void test_cli() {
     CHECK(parse_cli({L"a.mp4", L"--in", L"1", L"--out", L"2", L"--in", L"3", L"b.mp4", L"--out", L"4", L"c.mp4", L"--o", L"d.mp4"}, c));
     CHECK(c.segments.size() == 4 && c.segments[1].out < 0 && c.segments[2].file == 1 && c.segments[2].in == 0 && c.segments[3].file == 2);
     CHECK(!parse_cli({L"a.mp4", L"--in"}, c) && !parse_cli({L"a.mp4", L"--in", L"5", L"--out", L"4"}, c));
+    CHECK(parse_cli({L"a.mp4", L"--gain", L"-6,5"}, c) && c.automatic && c.gain == -6.5 && parse_cli({L"a.mp4", L"--gain", L"+30"}, c) && c.gain == 30);
+    CHECK(!parse_cli({L"a.mp4", L"--gain", L"31"}, c) && !parse_cli({L"a.mp4", L"--gain", L"x"}, c) && !parse_cli({L"a.mp4", L"--gain"}, c));
     CHECK(!parse_cli({L"--in", L"5"}, c) && !parse_cli({L"a.mp4", L"--nada", L"5"}, c));
 }
 
@@ -290,7 +294,145 @@ static void test_slow() {
     }
 }
 
+static void test_sound() {
+    const size_t n = 48000;
+    const auto run = [&](float gain, float level, std::vector<float>& f) {  // tono grave con golpes
+        f.resize(n * 2);
+        for (size_t i = 0; i < n; i++)
+            for (size_t c = 0; c < 2; c++) f[i * 2 + c] = level * float(sin(double(i) * 0.02 + double(c))) * (i % 9000 < 40 ? 4.0f : 1.0f);
+        const std::vector<float> src = f;
+        Sound s;
+        s.gain(gain);
+        s.init(48000, 2);
+        for (size_t i = 0; i < n; i += 480) s.process(&f[i * 2], 480);
+        float top = 0;
+        for (const float v : f) top = max_of(top, float(fabs(v)));
+        bool same = true;  // sin picos no se toca: solo sale 144 muestras después
+        for (size_t i = 288; i < f.size(); i++) if (fabs(f[i] - src[i - 288] * gain) > 1e-6) same = false;
+        const float least = s.limited();
+        CHECK(s.limited() == 1);
+        return std::vector<float>{top, same ? 1.0f : 0.0f, least};
+    };
+    std::vector<float> f;
+    std::vector<float> r = run(1, 0.2f, f);
+    CHECK(r[1] == 1 && r[2] == 1);
+    r = run(0.25f, 0.9f, f);
+    CHECK(r[1] == 1 && r[2] == 1);
+    r = run(31.6f, 0.9f, f);  // +30 dB sobre algo que ya satura
+    CHECK(r[0] <= 1.00001f && r[0] > 0.9f && r[2] < 0.1f);
+    bool flat = false;  // no recorta: ningún tramo pegado al techo
+    for (size_t i = 8; i < f.size() && !flat; i += 2) flat = fabs(f[i]) > 0.999f && f[i] == f[i - 2] && f[i] == f[i - 4] && f[i] == f[i - 6];
+    CHECK(!flat);
+    Sound s;
+    s.init(48000, 1);
+    std::vector<float> bad(960, float(NAN));
+    bad[3] = float(INFINITY);
+    s.process(bad.data(), bad.size());
+    bool clean = true;
+    for (const float v : bad) if (!isfinite(v)) clean = false;
+    CHECK(clean);
+}
+
+static double tone(double t) { return 0.4 * sin(t * 2 * 3.14159265358979 * 440) + 0.2 * sin(t * 2 * 3.14159265358979 * 97); }
+
+static void test_resampler() {
+    for (const u32 from : {8000u, 22050u, 44100u, 96000u}) {
+        const u32 to = from % 11025 ? 48000 : 44100;
+        if (from == to) continue;
+        Resampler r;
+        r.init(from, to, 2);
+        std::vector<float> in, out;
+        for (u32 i = 0; i < from; i++) { in.push_back(float(tone(double(i) / from))); in.push_back(-in.back()); }
+        for (size_t i = 0; i < from; i += 777) r.push(&in[i * 2], min_of<size_t>(777, from - i), out);
+        double worst = 0;
+        for (size_t i = to / 20; i < out.size() / 2; i++)  // sin adelanto ni retraso
+            worst = max_of(worst, max_of(fabs(out[i * 2] - tone(double(i) / to)), fabs(out[i * 2 + 1] + tone(double(i) / to))));
+        CHECK(out.size() / 2 > to * 0.98 && out.size() / 2 <= to && worst < 1e-3);
+    }
+}
+
+// El sonido de cada tramo tiene que caer en su lugar del corte, sin lo que se decodifica de más.
+static void test_render() {
+    struct Keep final : PcmSink {
+        std::vector<i16> v;
+        bool pcm(const i16* s, size_t n) override { v.insert(v.end(), s, s + n); return true; }
+    };
+    FileSource s;
+    Movie m;
+    CHECK(s.open(L"src\\tests\\seeds\\avc.mp4") == Err::Ok && open_movie(s, m) == Err::Ok);
+    Plan p, q;
+    CHECK(make_plan({&m}, {{0, 0, 0.5}, {0, 1.0, 1.7}}, {false, false}, p) == Err::Ok && p.tracks.size() == 2);
+    std::vector<Slice> slices;
+    const OutTrack& t = p.tracks[1];
+    CHECK(decode_plan(p, t, q, slices) == Err::Ok && slices.size() == t.pieces.size() && slices.size() == 2 && q.tracks.size() == 1);
+    CHECK(slices[1].from > slices[1].at && q.tracks[0].samples > t.samples);  // el segundo empieza antes
+    const u32 rate = m.tracks[t.tmpl].timescale;
+    const auto run = [&](u32 block, i64 jitter) {
+        Keep k;
+        SoundRender r;
+        CHECK(r.init(p, t, slices, rate, 1, 0.5f, k) == Err::Ok && r.rate() == 48000);
+        const i64 all = q.tracks[0].media_dur;
+        std::vector<float> f(block);
+        for (i64 at = 0; at < all; at += block) {
+            for (u32 i = 0; i < block; i++) {
+                const i64 x = at + i;
+                f[i] = x < slices[1].from && x >= slices[0].from + slices[0].len ? 0.9f : x < slices[1].from ? 0.2f : -0.4f;  // lo que sobra suena fuerte
+            }
+            CHECK(r.push(rescale(at + (at / block % 3 ? jitter : 0), 10000000, rate), f.data(), block));
+        }
+        CHECK(r.finish() && k.v.size() == r.frames() && r.frames() == u64(rescale(t.movie_dur, 48000, p.mts)));
+        return k.v;
+    };
+    const std::vector<i16> a = run(1024, 0), b = run(1024, 1024);
+    CHECK(a == b);  // los tiempos que van y vienen no mueven nada
+    const double media = double(t.edits[0].media) / rate, joint = double(slices[1].at) / rate - media;
+    int peak = 0;
+    for (const i16 x : a) peak = max_of(peak, abs(int(x)));
+    CHECK(peak < 0.24 * 32767);
+    CHECK(abs(int(a[size_t((joint - 0.02) * 48000)]) - int(0.1 * 32767)) < 40 && abs(int(a[size_t((joint + 0.02) * 48000)]) + int(0.2 * 32767)) < 40);
+}
+
+// Guardar con otro volumen: el video no cambia, el sonido queda en AAC y no sobran archivos.
+static void test_new_sound() {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"lightcut-sound-" + format_number(GetCurrentProcessId()), out = dir + L"\\salida.mov";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    for (const wchar_t* name : {L"src\\tests\\seeds\\avc.mp4", L"src\\tests\\seeds\\iphone.mov"}) {
+        FileSource s, o;
+        Movie m, n;
+        const FileSource* src[] = {&s};
+        Plan p;
+        CHECK(s.open(name) == Err::Ok && open_movie(s, m) == Err::Ok && make_plan({&m}, {{0, 0, 1.5}}, {false, false}, p) == Err::Ok);
+        const size_t before = p.tracks.size();
+        const u64 bytes = p.data;
+        const i64 growth = expect_new_sound(p);
+        const bool phone = p.dropped.size() == 1;
+        CHECK(phone == (wcsstr(name, L"iphone") != nullptr) && p.tracks.size() == before - phone && (p.data < bytes) == phone && growth != 0);
+        CancelAt c;
+        const Err stopped = export_movie(p, src, 1, out, &c, 2).err;
+        CHECK(count_files(dir) == 0);
+        const ExportResult r = export_movie(p, src, 1, out, nullptr, 2);
+        if (r.err == Err::SoundDecode || r.err == Err::SoundEncode) {  // un Windows sin códecs, o una semilla con sonido inventado
+            printf("sin recodificar: %ls\n", error_text(r.err));
+            CHECK(count_files(dir) == 0);
+            continue;
+        }
+        CHECK(stopped == Err::Cancelled && r.err == Err::Ok && count_files(dir) == 1);
+        CHECK(o.open(out.c_str()) == Err::Ok && open_movie(o, n) == Err::Ok && n.tracks.size() == p.tracks.size());
+        CHECK(n.v().count == p.tracks[0].samples && n.v().bytes == p.tracks[0].bytes);
+        for (const Track& t : n.tracks) if (t.is_audio()) CHECK(t.codec.fourcc == cc("mp4a") && (t.timescale == 48000 || t.timescale == 44100));
+        o.close();
+        DeleteFileW(out.c_str());
+    }
+    CHECK(RemoveDirectoryW(dir.c_str()));
+}
+
 int main() {
+    test_sound();
+    test_resampler();
+    test_render();
+    test_new_sound();
     test_format();
     test_cli();
     test_damaged();

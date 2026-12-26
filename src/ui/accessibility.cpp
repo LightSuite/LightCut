@@ -91,7 +91,7 @@ struct Provider final : IRawElementProviderSimple, IRawElementProviderFragment, 
         const bool button = w->kind == Kind::Button || w->kind == Kind::Primary || w->kind == Kind::Icon || w->kind == Kind::Drop;
         if (p == UIA_InvokePatternId && button) *out = static_cast<IInvokeProvider*>(this);
         else if (p == UIA_TogglePatternId && w->kind == Kind::Check) *out = static_cast<IToggleProvider*>(this);
-        else if (p == UIA_RangeValuePatternId && w->kind == Kind::Handle) *out = static_cast<IRangeValueProvider*>(this);
+        else if (p == UIA_RangeValuePatternId && (w->kind == Kind::Handle || w->kind == Kind::Slider)) *out = static_cast<IRangeValueProvider*>(this);
         else if (p == UIA_SelectionItemPatternId && w->kind == Kind::Option) *out = static_cast<ISelectionItemProvider*>(this);
         if (*out) AddRef();
         return S_OK;
@@ -105,11 +105,11 @@ struct Provider final : IRawElementProviderSimple, IRawElementProviderFragment, 
         const Widget* w = get();
         if (!w) return UIA_E_ELEMENTNOTAVAILABLE;
         switch (p) {
-        case UIA_NamePropertyId: str(w->kind == Kind::Handle ? w->title() + L", " + w->value : w->title()); break;
+        case UIA_NamePropertyId: str(w->kind == Kind::Handle || w->kind == Kind::Slider ? w->title() + L", " + w->value : w->title()); break;
         case UIA_ControlTypePropertyId:
             v->vt = VT_I4;
             v->lVal = w->kind == Kind::Text ? UIA_TextControlTypeId : w->kind == Kind::Check ? UIA_CheckBoxControlTypeId
-                    : w->kind == Kind::Option ? UIA_RadioButtonControlTypeId : w->kind == Kind::Handle ? UIA_SliderControlTypeId : UIA_ButtonControlTypeId;
+                    : w->kind == Kind::Option ? UIA_RadioButtonControlTypeId : w->kind == Kind::Handle || w->kind == Kind::Slider ? UIA_SliderControlTypeId : UIA_ButtonControlTypeId;
             break;
         case UIA_AutomationIdPropertyId: str(format_number(u64(id))); break;
         case UIA_IsEnabledPropertyId: flag(w->enabled); break;

@@ -25,6 +25,12 @@ bool parse_cli(const std::vector<std::wstring>& args, Cli& c) {
         const std::wstring& v = args[++i];
         if (a == L"--o") { c.output = v; continue; }
         if (a == L"--json") { c.json = v; continue; }
+        if (a == L"--gain") {
+            const bool down = !v.empty() && v[0] == L'-', sign = down || (!v.empty() && v[0] == L'+');
+            if (!parse_time(v.c_str() + sign, c.gain) || c.gain > 30) return fail();
+            if (down) c.gain = -c.gain;
+            continue;
+        }
         if (a != L"--in" && a != L"--out") return fail();
         double t;
         if (c.files.empty() || !parse_time(v.c_str(), t)) return fail();

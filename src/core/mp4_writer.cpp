@@ -12,6 +12,7 @@ struct OutRun {
     u32 src = 0, track = 0, index = 0;
     u8 key = 0;
     u32 piece = 0, block = 0;
+    i64 dts = 0;  // en la pista de salida
     bool new_chunk = false;
 };
 
@@ -21,7 +22,8 @@ public:
     void bind(const Plan& p, const OutTrack& t) {
         p_ = &p;
         t_ = &t;
-        ts_ = p.movies[0]->tracks[t.tmpl].timescale;
+        ts_ = p.scale(t);
+        dts_ = 0;
         piece_ = 0;
         open_ = false;
         err_ = Err::Ok;
@@ -50,7 +52,7 @@ public:
         o.count = r.count;
         o.size = r.size;
         o.desc = r.desc;
-        o.off = r.off;
+        o.off = r.off + (p_->bases.empty() ? 0 : p_->bases[q.src]);
         o.src = q.src;
         o.track = q.track;
         o.index = r.index;
@@ -64,6 +66,8 @@ public:
         if (left == 1) o.dur = q.last_dur;
         else if (scaled) o.dur = u32(rescale(r.dts + r.dur - q.dts_a, ts_, s.timescale) - rescale(r.dts - q.dts_a, ts_, s.timescale));
         else o.dur = r.dur;
+        o.dts = dts_;
+        dts_ += i64(o.dur) * o.count;
         if (r.count == left) { piece_++; open_ = false; }
         return true;
     }
@@ -72,6 +76,7 @@ private:
     const Plan* p_ = nullptr;
     const OutTrack* t_ = nullptr;
     u32 ts_ = 1;
+    i64 dts_ = 0;
     size_t piece_ = 0;
     bool open_ = false;
     Cursor cur_;
@@ -79,17 +84,21 @@ private:
 };
 
 // Orden de los datos en la salida: bloque a bloque, y dentro de cada uno el mismo orden
-// que tenían en el origen. Así la copia es casi una lectura continua.
+// que tenían en el origen. Así la copia es casi una lectura continua. El sonido recodificado
+// viene de otro archivo: cada trozo entra cuando le toca por tiempo.
 class Merger {
 public:
     explicit Merger(const Plan& p, Progress* progress = nullptr) : p_(p), progress_(progress), it_(p.tracks.size()), run_(p.tracks.size()), have_(p.tracks.size(), 0), blk_(p.tracks.size(), -1) {
-        for (size_t i = 0; i < it_.size(); i++) it_[i].bind(p, p.tracks[i]);
+        for (size_t i = 0; i < it_.size(); i++) {
+            it_[i].bind(p, p.tracks[i]);
+            if (p.tracks[i].rate) timed_.resize(it_.size());
+        }
     }
     bool next(u32& track, OutRun& r) {
         if (!p_.movies[0]->src->spend(1 + it_.size() / 8)) { err_ = Err::TooLarge; return false; }
         if (progress_ && !(++steps_ & 0xFFFF) && !progress_->step(0, p_.data)) { err_ = Err::Cancelled; return false; }
         for (;;) {
-            size_t best = it_.size();
+            size_t best = it_.size(), fresh = best;
             bool pending = false;
             for (size_t i = 0; i < it_.size(); i++) {
                 if (!have_[i]) {
@@ -97,12 +106,18 @@ public:
                     if (blk_[i] < 0) continue;
                     if (!it_[i].next(run_[i])) { err_ = it_[i].err(); return false; }
                     have_[i] = 1;
+                    if (!timed_.empty() && (run_[i].new_chunk || !p_.tracks[i].rate)) shown(i, run_[i].dts);
+                }
+                if (p_.tracks[i].rate) {
+                    if (fresh == it_.size() || timed_[i].at < timed_[fresh].at) fresh = i;
+                    continue;
                 }
                 pending = true;
                 if (blk_[i] == block_ && (best == it_.size() || run_[i].off < run_[best].off)) best = i;
             }
-            if (!pending) return false;
-            if (best == it_.size()) { block_++; continue; }
+            if (pending && best == it_.size()) { block_++; continue; }
+            if (fresh != it_.size() && (!pending || timed_[fresh].at <= timed_[best].at)) best = fresh;
+            if (best == it_.size()) return false;
             have_[best] = 0;
             track = u32(best);
             r = run_[best];
@@ -111,8 +126,31 @@ public:
     }
     Err err() const { return err_; }
 private:
+    // Segundo en que se presenta el momento dts de la pista i; llegan en orden.
+    void shown(size_t i, i64 dts) {
+        const OutTrack& t = p_.tracks[i];
+        Timed& x = timed_[i];
+        for (; x.next < t.edits.size(); x.next++) {
+            const OutEdit& e = t.edits[x.next];
+            if (e.media >= 0) {
+                if (x.any && e.media > dts) break;
+                x.media = e.media;
+                x.start = x.total;
+                x.any = true;
+            }
+            x.total += e.dur;
+        }
+        x.at = double(x.start) / p_.mts + double(dts - x.media) / p_.scale(t);
+    }
+    struct Timed {
+        size_t next = 0;
+        i64 media = 0, start = 0, total = 0;
+        double at = 0;
+        bool any = false;
+    };
     const Plan& p_;
     Progress* progress_;
+    std::vector<Timed> timed_;  // vacío si todo se copia
     u32 steps_ = 0;
     std::vector<TrackIter> it_;
     std::vector<OutRun> run_;
@@ -385,7 +423,7 @@ private:
         BoxIter it(s0_, m.body(), m.end());
         Box b;
         while (it.next(b)) {
-            if (b.type == cc("mdhd")) timed(b, b.type, s.timescale, t.media_dur, false);
+            if (b.type == cc("mdhd")) timed(b, b.type, p_.scale(t), t.media_dur, false);
             else if (b.type == cc("hdlr") && p_.opt.strip) hdlr(b);
             else if (b.type == cc("minf")) {
                 const Emitter::Open x = w_.begin(cc("minf"));
@@ -452,7 +490,15 @@ private:
         return true;
     }
 
-    void stsd(const Box& b, bool video) {
+    void stsd(const Box& b, bool video, const std::vector<u8>& entry) {
+        if (!entry.empty()) {
+            const Emitter::Open o = w_.begin(cc("stsd"));
+            w_.u32v(0);
+            w_.u32v(1);
+            w_.bytes(entry.data(), entry.size());
+            w_.end(o);
+            return;
+        }
         u64 at = b.off;
         if (p_.opt.strip && video) {  // el nombre del codificador también delata la cámara
             static const u8 blank[32] = {};
@@ -475,7 +521,7 @@ private:
         BoxIter it(s0_, s.stbl.body(), s.stbl.end());
         Box b;
         while (it.next(b))
-            if (b.type == cc("stsd")) { stsd(b, s.is_video()); break; }
+            if (b.type == cc("stsd")) { stsd(b, s.is_video(), t.entry); break; }
 
         runs(cc("stts"), 0, t, [](const OutRun& r) { return r.dur; });
         if (t.ctts) runs(cc("ctts"), t.ctts_v1 ? 1 : 0, t, [](const OutRun& r) { return u32(r.cts); });
@@ -709,13 +755,41 @@ Err measure(const Plan& p, WriteResult& r, Progress* progress) {
     return measure_into(p, w, r, co64, progress);
 }
 
-Err preview_header(Movie& m, std::vector<u8>& head) {
+static Err header_in_memory(const Plan& p, u64 index, std::vector<u8>& head) {
     struct Buffer final : Sink {
         u8* p;
         size_t n;
         bool reserve(u8*& q, size_t& cap) override { q = p; cap = n; return n > 0; }
         bool commit(size_t k) override { p += k; n -= k; return true; }
     } out;
+    Emitter w;
+    bool co64;
+    WriteResult r;
+    if (const Err e = measure_into(p, w, r, co64, nullptr); e != Err::Ok) return e;
+    if (r.data_off > index * 4 + (16u << 20)) return Err::TooLarge;  // pocas entradas que declaran millones de muestras
+    head.resize(size_t(r.data_off));
+    out.p = head.data();
+    out.n = head.size();
+    w.start(&out);
+    if (const Err e = write_header(p, w, co64, r.data_off, nullptr); e != Err::Ok) return e;
+    w.flush();
+    return w.err() != Err::Ok ? w.err() : w.pos() == r.data_off ? Err::Ok : Err::Internal;
+}
+
+Err joined_header(Plan& p, std::vector<u8>& head) {
+    u64 index = 0;
+    p.data = 0;
+    p.bases.clear();
+    for (const Movie* m : p.movies) {
+        p.bases.push_back(p.data);
+        p.data += m->src->size;
+        index += m->index_bytes ? m->index_bytes : m->moov.size;
+    }
+    p.opt.strip = p.in_place = true;
+    return header_in_memory(p, index, head);
+}
+
+Err preview_header(Movie& m, std::vector<u8>& head) {
     Plan p;
     p.movies = {&m};
     p.opt.strip = p.in_place = true;
@@ -750,18 +824,7 @@ Err preview_header(Movie& m, std::vector<u8>& head) {
         p.movie_dur = max_of(p.movie_dur, t.movie_dur);
         p.tracks.push_back(static_cast<OutTrack&&>(t));
     }
-    Emitter w;
-    bool co64;
-    WriteResult r;
-    if (const Err e = measure_into(p, w, r, co64, nullptr); e != Err::Ok) return e;
-    if (r.data_off > m.index_bytes * 4 + (16u << 20)) return Err::TooLarge;  // pocas entradas que declaran millones de muestras
-    head.resize(size_t(r.data_off));
-    out.p = head.data();
-    out.n = head.size();
-    w.start(&out);
-    if (const Err e = write_header(p, w, co64, r.data_off, nullptr); e != Err::Ok) return e;
-    w.flush();
-    return w.err() != Err::Ok ? w.err() : w.pos() == r.data_off ? Err::Ok : Err::Internal;
+    return header_in_memory(p, m.index_bytes, head);
 }
 
 Err write_movie(const Plan& p, Sink& out, Progress* progress, WriteResult& r) {

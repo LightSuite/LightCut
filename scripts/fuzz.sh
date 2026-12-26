@@ -8,11 +8,11 @@ JOBS="${FUZZ_JOBS:-$(( $(nproc) > 2 ? $(nproc) - 2 : 1 ))}"
 SEEDS=(); for s in "$@"; do SEEDS+=("$(realpath "$s")"); done
 cp -r "$ROOT/src/core" "$ROOT/src/tests/fuzz.cpp" "$OUT/"; sed -i 's|\.\./core/|core/|' "$OUT/fuzz.cpp"
 cd "$OUT"
-for f in fuzz.cpp core/mp4_reader.cpp core/mp4_plan.cpp core/mp4_writer.cpp; do
+for f in fuzz.cpp core/mp4_reader.cpp core/mp4_plan.cpp core/mp4_writer.cpp core/sound.cpp core/new_sound.cpp; do
   g++ -std=c++17 -O1 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -c "$f" -o "$(basename "$f" .cpp).o" &
 done
 wait
-g++ -fsanitize=address,undefined fuzz.o mp4_reader.o mp4_plan.o mp4_writer.o -o fuzz
+g++ -fsanitize=address,undefined fuzz.o mp4_reader.o mp4_plan.o mp4_writer.o sound.o new_sound.o -o fuzz
 export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=0:max_allocation_size_mb=1024
 if [ "$N" = "--file" ]; then exec ./fuzz --file "${SEEDS[@]}"; fi
 pids=()

@@ -1,7 +1,9 @@
 #include "auto_mode.h"
+#include <math.h>
 #include <memory>
 #include "app_version.h"
 #include "core/json.h"
+#include "core/new_sound.h"
 #include "platform/export_job.h"
 #include "ui/strings.h"
 
@@ -62,6 +64,7 @@ int print_usage(const Cli& c, bool ok) {
         L"  --o                archivo de salida; nunca reemplaza uno existente\r\n"
         L"  --exact            ocultar el sobrante hasta el punto pedido\r\n"
         L"  --strip-metadata   quitar ubicación y datos personales\r\n"
+        L"  --gain             cambiar el volumen, de -30 a 30 dB; recodifica solo el sonido\r\n"
         L"  --json             guardar un informe\r\n"
         L"  --dry-run          mostrar qué se haría, sin escribir el video\r\n"
         L"  Varios archivos se unen en el orden dado, cada uno con sus propios --in y --out.\r\n\r\n"
@@ -71,6 +74,7 @@ int print_usage(const Cli& c, bool ok) {
         L"  --o                output file; never replaces an existing one\r\n"
         L"  --exact            hide the extra part before the requested point\r\n"
         L"  --strip-metadata   remove location and personal data\r\n"
+        L"  --gain             change the volume, from -30 to 30 dB; re-encodes the sound only\r\n"
         L"  --json             save a report\r\n"
         L"  --dry-run          show what would be done without writing the video\r\n"
         L"  Several files are joined in the given order, each with its own --in and --out.\r\n\r\n"
@@ -115,6 +119,7 @@ int run_auto(const Cli& c) {
         err = make_plan(list, segs, {c.exact, c.strip}, plan);
         failed = plan.diff.file;
     }
+    const i64 growth = err == Err::Ok && c.gain != 0 ? expect_new_sound(plan) : 0;
     if (err == Err::Ok) {
         failed = n;  // desde aquí el problema es del destino, no de un archivo de entrada
         const std::wstring first = full_path(c.files[0]);
@@ -122,9 +127,9 @@ int run_auto(const Cli& c) {
         if (c.dry_run) {
             WriteResult w;
             err = measure(plan, w);
-            res.bytes = w.total;
+            res.bytes = u64(i64(w.total) + growth);
         } else {
-            res = export_movie(plan, handles.data(), n, dest, nullptr);
+            res = export_movie(plan, handles.data(), n, dest, nullptr, float(pow(10, c.gain / 20)));
             err = res.err;
         }
     }
@@ -152,7 +157,7 @@ int run_auto(const Cli& c) {
         j.open("input", '[');
         for (const std::wstring& f : c.files) j.str(nullptr, full_path(f));
         j.close(']').str("output", err == Err::Ok ? dest : std::wstring());
-        j.boolean("exact", c.exact).boolean("stripped", c.strip).boolean("dry_run", c.dry_run);
+        j.boolean("exact", c.exact).boolean("stripped", c.strip).boolean("dry_run", c.dry_run).seconds("gain", c.gain);
         j.open("segments", '[');
         for (size_t i = 0; i < plan.segs.size(); i++) {
             const SegInfo& s = plan.segs[i];

@@ -29,6 +29,9 @@ const wchar_t* error_text(Err e) {
     case Err::Cancelled: return tr(L"Cancelado. No se guardó nada.", L"Cancelled. Nothing was saved.");
     case Err::Validate: return tr(L"La comprobación final falló y el archivo nuevo se descartó. El original no cambió.", L"The final check failed and the new file was discarded. The original was not changed.");
     case Err::Internal: return tr(L"Error interno de LightCut. El original no cambió.", L"LightCut internal error. The original was not changed.");
+    case Err::SoundDecode: return tr(L"Windows no puede leer el sonido de este video para cambiarle el volumen. Desmarca esa opción para guardarlo tal cual.", L"Windows cannot read this video's sound to change its volume. Clear that option to save it as is.");
+    case Err::SoundFormat: return tr(L"El sonido tiene una cantidad de canales que Windows no puede recodificar. Desmarca la opción de volumen para guardarlo tal cual.", L"The sound has a number of channels that Windows cannot re-encode. Clear the volume option to save it as is.");
+    case Err::SoundEncode: return tr(L"Windows no pudo recodificar el sonido. Desmarca la opción de volumen para guardarlo tal cual.", L"Windows could not re-encode the sound. Clear the volume option to save it as is.");
     case Err::OpenFail: return tr(L"No se pudo abrir el archivo. Puede que otro programa lo esté usando.", L"The file could not be opened. Another program may be using it.");
     case Err::SameFile: return tr(L"El destino es el video original. Elige otro nombre.", L"The destination is the original video. Choose another name.");
     case Err::Exists: return tr(L"Ya existe un archivo con ese nombre. Elige otro; LightCut nunca reemplaza archivos.", L"A file with that name already exists. Choose another one; LightCut never replaces files.");
@@ -46,7 +49,7 @@ const char* error_code(Err e) {
     static const char* const names[] = {
         "ok", "read", "not_mp4", "no_index", "corrupt", "fragmented", "encrypted", "external_data", "compressed_index",
         "no_video", "edit_rate", "legacy_audio", "too_large", "empty_range", "data_missing", "no_key_in_gap",
-        "no_clean_join", "join_mismatch", "write", "cancelled", "validate", "internal", "open", "same_file", "exists",
+        "no_clean_join", "join_mismatch", "write", "cancelled", "validate", "internal", "sound_decode", "sound_format", "sound_encode", "open", "same_file", "exists",
         "no_space", "fat32", "create", "rename", "usage"};
     static_assert(sizeof names / sizeof *names == size_t(Err::Count), "falta un código");
     return e < Err::Count ? names[size_t(e)] : "?";
@@ -74,6 +77,7 @@ std::wstring track_kind(u32 h) {
     switch (h) {
     case cc("vide"): return tr(L"video secundario", L"secondary video");
     case cc("soun"): return tr(L"audio", L"audio");
+    case cc("apac"): return tr(L"la versión espacial del sonido", L"the spatial version of the sound");
     case cc("tmcd"): return tr(L"código de tiempo", L"timecode");
     case cc("text"): case cc("sbtl"): case cc("subt"): case cc("clcp"): return tr(L"subtítulos", L"subtitles");
     case cc("meta"): return tr(L"datos de la cámara", L"camera data");

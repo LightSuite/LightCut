@@ -48,6 +48,8 @@ struct OutEdit {
 
 struct OutTrack {
     u32 tmpl = 0;  // pista de la película 0 de la que se copian las cabeceras
+    u32 rate = 0;           // sonido recodificado: su escala de tiempo; 0 = pista copiada
+    std::vector<u8> entry;  // y su descripción, que reemplaza a la original
     std::vector<Piece> pieces;
     std::vector<OutEdit> edits;
     u64 samples = 0, bytes = 0;
@@ -89,6 +91,8 @@ struct Plan {
     std::vector<u32> dropped;  // handler de cada pista que no se conserva, o su formato si no dura nada
     JoinDiff diff;
     bool in_place = false;     // las tablas apuntan a los datos donde están en el original
+    std::vector<u64> bases;    // y dónde empieza cada archivo si van varios seguidos
+    u32 scale(const OutTrack& t) const { return t.rate ? t.rate : movies[0]->tracks[t.tmpl].timescale; }
     double seconds() const { return mts ? double(movie_dur) / mts : 0; }
 };
 

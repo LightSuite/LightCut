@@ -33,7 +33,7 @@ function Start-Compile($src, $out, $flags) {
 }
 $appObj = @(); $testObj = @()
 foreach ($f in $app) { $o = "$obj\$($f.BaseName).o"; $appObj += $o; Start-Compile $f $o "$lto -municode" }
-foreach ($f in @(Get-ChildItem src\core -Filter *.cpp) + @(Get-Item src\ui\strings.cpp, src\platform\file.cpp, src\platform\export_job.cpp) + $tests) {
+foreach ($f in @(Get-ChildItem src\core -Filter *.cpp) + @(Get-Item src\ui\strings.cpp, src\platform\file.cpp, src\platform\export_job.cpp, src\platform\sound_encoder.cpp, src\platform\media.cpp) + $tests) {
     $o = "$obj\t_$($f.BaseName).o"; $testObj += $o; Start-Compile $f $o ''
 }
 $bad = $false

@@ -15,6 +15,8 @@ struct ExportResult {
 // Destino imposible (original, ya existe, sin espacio, FAT32), antes de escribir nada.
 Err check_destination(const Plan& p, const FileSource* const* sources, size_t n, const std::wstring& dest, u64 total);
 ExportResult export_movie(const Plan& p, const FileSource* const* sources, size_t n, const std::wstring& dest, Progress* progress);
+// gain distinto de 1: recodifica el sonido con ese volumen; el video se copia igual.
+ExportResult export_movie(Plan p, const FileSource* const* sources, size_t n, const std::wstring& dest, Progress* progress, float gain);
 
 std::wstring full_path(const std::wstring& path);
 std::wstring folder_of(const std::wstring& path);

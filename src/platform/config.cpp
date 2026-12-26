@@ -6,8 +6,8 @@ namespace lc {
 
 static const struct { const wchar_t* key; int Config::*field; int lo, hi; } kFields[] = {
     {L"language", &Config::lang, 0, 2}, {L"theme", &Config::theme, 0, 2}, {L"exact_start", &Config::exact, 0, 1},
-    {L"strip_metadata", &Config::strip, 0, 1}, {L"loop_playback", &Config::loop, 0, 1}, {L"width", &Config::w, 0, 20000},
-    {L"height", &Config::h, 0, 20000}, {L"maximized", &Config::maximized, 0, 1}};
+    {L"strip_metadata", &Config::strip, 0, 1}, {L"loop_playback", &Config::loop, 0, 1}, {L"volume", &Config::volume, 0, 100}, {L"apply_input_volume", &Config::apply, 0, 1},
+    {L"width", &Config::w, 0, 20000}, {L"height", &Config::h, 0, 20000}, {L"maximized", &Config::maximized, 0, 1}};
 
 static std::wstring config_path(bool create) {
     wchar_t* base = nullptr;

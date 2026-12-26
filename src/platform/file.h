@@ -12,6 +12,7 @@ struct FileSource final : Source {
     FileSource(const FileSource&) = delete;
     FileSource& operator=(const FileSource&) = delete;
     Err open(const wchar_t* path);
+    bool share(const FileSource& other);  // el mismo archivo, para leerlo desde otro lado
     void close();
     bool read(u64 off, void* dst, size_t n) override;
     HANDLE handle() const { return h_; }

@@ -14,6 +14,14 @@ Err FileSource::open(const wchar_t* path) {
     return Err::Ok;
 }
 
+bool FileSource::share(const FileSource& o) {
+    close();
+    const HANDLE me = GetCurrentProcess();
+    if (!DuplicateHandle(me, o.h_, me, &h_, 0, FALSE, DUPLICATE_SAME_ACCESS)) { h_ = INVALID_HANDLE_VALUE; return false; }
+    size = o.size;
+    return true;
+}
+
 void FileSource::close() {
     if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
     h_ = INVALID_HANDLE_VALUE;

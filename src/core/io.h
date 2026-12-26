@@ -12,7 +12,7 @@ enum class Err : u8 {
     // plan
     EmptyRange, DataMissing, NoKeyInGap, NoCleanJoin, JoinMismatch,
     // exportación
-    Write, Cancelled, Validate, Internal,
+    Write, Cancelled, Validate, Internal, SoundDecode, SoundFormat, SoundEncode,
     // plataforma
     OpenFail, SameFile, Exists, NoSpace, Fat32, CreateFail, RenameFail, Usage,
     Count
@@ -41,6 +41,7 @@ protected:
 };
 
 struct Progress {
+    volatile bool sound = false;  // ahora se recodifica el sonido, no se copia
     // Devuelve false para cancelar.
     virtual bool step(u64 done, u64 total) = 0;
 protected:
